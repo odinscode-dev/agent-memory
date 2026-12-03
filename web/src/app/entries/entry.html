@@ -1,0 +1,135 @@
+<section class="am-page">
+  <a cngLink [routerLink]="['/projects', project(), 'entries']">← Alle Einträge</a>
+  @if (entry.isLoading() && !entry.value()) {
+    <cng-spinner />
+  } @else if (entry.error()) {
+    <cng-alert status="negative">Den Eintrag gibt es nicht oder er ließ sich nicht laden.</cng-alert>
+  } @else if (entry.value(); as e) {
+    <header class="head">
+      <h1>{{ e.summary }}</h1>
+      <p class="am-muted">
+        <code>{{ e.path }}</code> · {{ kindLabel[e.kind] }} · Version {{ e.version }} ·
+        {{ e.updated_at | date: 'dd.MM.yyyy HH:mm' }}, {{ e.author }}
+        @if (status(); as s) { · <cng-badge [status]="s.badge">{{ s.label }}</cng-badge> }
+      </p>
+    </header>
+
+    @if (error(); as message) {
+      <cng-alert status="negative">{{ message }}</cng-alert>
+    }
+
+    @if (draft(); as d) {
+      <form class="am-form" (ngSubmit)="save(e)">
+        <cng-form-field label="Zeile">
+          <input cngInput name="summary" [ngModel]="d.summary" (ngModelChange)="updateDraft({ summary: $event })" required />
+        </cng-form-field>
+        <cng-form-field label="Überblick" helper="Optional, ein kurzer Absatz.">
+          <textarea cngTextarea rows="3" name="overview" [ngModel]="d.overview" (ngModelChange)="updateDraft({ overview: $event })"></textarea>
+        </cng-form-field>
+        <cng-form-field label="Text">
+          <textarea cngTextarea rows="14" name="body" [ngModel]="d.body" (ngModelChange)="updateDraft({ body: $event })"></textarea>
+        </cng-form-field>
+        <cng-form-field label="Tags" helper="Durch Kommas getrennt.">
+          <input cngInput name="tags" [ngModel]="d.tags" (ngModelChange)="updateDraft({ tags: $event })" />
+        </cng-form-field>
+        <cng-form-field label="Gültig bis" helper="Leer heißt: ohne Ablauf.">
+          <input cngInput type="date" name="validUntil" [ngModel]="d.validUntil" (ngModelChange)="updateDraft({ validUntil: $event })" />
+        </cng-form-field>
+        <div class="buttons">
+          <button cngButton="primary" type="submit" [disabled]="busy() || !d.summary.trim()">Als neue Version speichern</button>
+          <button cngButton="ghost" type="button" (click)="draft.set(null)">Abbrechen</button>
+        </div>
+      </form>
+    } @else {
+      <div class="buttons">
+        <button cngButton type="button" (click)="edit(e)">Korrigieren</button>
+        @if (status()?.label === 'gültig') {
+          @if (confirmForget()) {
+            <span>Eintrag jetzt verfallen lassen? Er bleibt lesbar, taucht aber nicht mehr in Suche und Briefing auf.</span>
+            <button cngButton="negative" type="button" [disabled]="busy()" (click)="forget(e)">Verfallen lassen</button>
+            <button cngButton="ghost" type="button" (click)="confirmForget.set(false)">Abbrechen</button>
+          } @else {
+            <button cngButton type="button" (click)="confirmForget.set(true)">Verfallen lassen …</button>
+          }
+        }
+      </div>
+      @if (e.overview) {
+        <p class="text overview">{{ e.overview }}</p>
+      }
+      <pre class="body">{{ e.body || '(kein Text)' }}</pre>
+      <p class="am-muted">
+        Tags: {{ e.tags.length ? e.tags.join(', ') : '–' }} ·
+        gültig bis {{ e.valid_until ? (e.valid_until | date: 'dd.MM.yyyy HH:mm') : 'unbegrenzt' }}
+        @if (e.code_refs.length) { · Code: {{ e.code_refs.join(', ') }} }
+      </p>
+    }
+
+    <section>
+      <h2>Beziehungen</h2>
+      @if (e.relations.length) {
+        <ul class="relations">
+          @for (relation of e.relations; track relation.kind + relation.path + relation.outgoing) {
+            <li>
+              <span class="am-muted rel-kind">{{ relation.outgoing ? relationLabel[relation.kind].outgoing : relationLabel[relation.kind].incoming }}</span>
+              <a cngLink [routerLink]="['/projects', project(), 'entries', 'view']" [queryParams]="{ path: relation.path }">{{ relation.summary }}</a>
+              <code class="am-muted">{{ relation.path }}</code>
+              <button cngButton="ghost" type="button" [disabled]="busy()" (click)="removeRelation(e, relation)">Entfernen</button>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="am-muted none">Keine.</p>
+      }
+      <div class="relation-forms">
+        <form class="inline" (ngSubmit)="addRelation(e)">
+          <cng-form-field label="Beziehung">
+            <select cngSelect name="relKind" [ngModel]="newRelation().kind" (ngModelChange)="newRelation.set({ kind: $event, path: newRelation().path })">
+              @for (k of relationKinds; track k) {
+                <option [value]="k">dieser Eintrag {{ relationLabel[k].outgoing }}</option>
+              }
+            </select>
+          </cng-form-field>
+          <cng-form-field class="grow" label="Pfad des anderen Eintrags">
+            <input cngInput name="relPath" [ngModel]="newRelation().path" (ngModelChange)="newRelation.set({ kind: newRelation().kind, path: $event })" />
+          </cng-form-field>
+          <button cngButton type="submit" [disabled]="busy() || !newRelation().path.trim()">Hinzufügen</button>
+        </form>
+        <form class="inline" (ngSubmit)="markSuperseded(e)">
+          <cng-form-field class="grow" label="Als überholt markieren: ersetzt durch" helper="Pfad des neueren Eintrags.">
+            <input cngInput name="newer" [ngModel]="newerPath()" (ngModelChange)="newerPath.set($event)" />
+          </cng-form-field>
+          <button cngButton type="submit" [disabled]="busy() || !newerPath().trim()">Als überholt markieren</button>
+        </form>
+      </div>
+    </section>
+
+    <section>
+      <h2>Versionen</h2>
+      <div class="versions">
+        <ol class="version-list">
+          @for (v of versions.value() ?? []; track v.version) {
+            <li>
+              <button type="button" class="version" [class.selected]="(shownVersion() ?? versions.value()?.[0]?.version) === v.version" (click)="shownVersion.set(v.version)">
+                <strong>Version {{ v.version }}</strong>
+                <span class="am-muted">{{ v.changed_at | date: 'dd.MM.yyyy HH:mm' }}, {{ v.author }}</span>
+                <span class="line">{{ v.summary }}</span>
+              </button>
+            </li>
+          }
+        </ol>
+        <div class="diff-pane">
+          <p class="am-muted">
+            @if (previousVersion(); as before) {
+              Änderungen gegenüber Version {{ before }}
+            } @else {
+              Erste Version
+            }
+          </p>
+          @if (compare(); as c) {
+            <cng-diff [before]="c.before" [after]="c.after" [beforeLabel]="c.beforeLabel" [afterLabel]="c.afterLabel" [labels]="diffLabels" />
+          }
+        </div>
+      </div>
+    </section>
+  }
+</section>

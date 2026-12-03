@@ -1,0 +1,97 @@
+<section class="am-page">
+  <h1>Einträge</h1>
+  <form class="filters" (ngSubmit)="search()">
+    <cng-form-field label="Art">
+      <select cngSelect name="kind" [ngModel]="kind()" (ngModelChange)="kind.set($event)">
+        <option value="">Alle Arten</option>
+        @for (k of kinds; track k) {
+          <option [value]="k">{{ kindLabel[k] }}</option>
+        }
+      </select>
+    </cng-form-field>
+    <cng-form-field label="Status">
+      <select cngSelect name="status" [ngModel]="status()" (ngModelChange)="status.set($event)">
+        <option value="current">gültig</option>
+        <option value="superseded">überholt</option>
+        <option value="expired">verfallen</option>
+        <option value="all">alle</option>
+      </select>
+    </cng-form-field>
+    <cng-form-field class="grow" label="Filtern oder suchen" helper="Tippen filtert Pfad, Zeile und Tags; „Suchen“ fragt die Suche nach Bedeutung und Wörtern.">
+      <input cngInput name="text" [ngModel]="text()" (ngModelChange)="text.set($event)" />
+    </cng-form-field>
+    <button cngButton="primary" type="submit" [disabled]="!text().trim()">Suchen</button>
+  </form>
+
+  @if (query()) {
+    <div class="am-title-row">
+      <h2>Suche nach „{{ query() }}“</h2>
+      <button cngButton="ghost" type="button" (click)="clearSearch()">Zur Liste</button>
+    </div>
+    @if (hits.isLoading()) {
+      <cng-spinner />
+    } @else if (hits.error()) {
+      <cng-alert status="negative">Die Suche ging schief.</cng-alert>
+    } @else {
+      @if (shownHits().length) {
+        <table cngTable>
+          <thead>
+            <tr><th>Eintrag</th><th>Art</th><th cngNum>Wert</th><th>Geändert</th></tr>
+          </thead>
+          <tbody>
+            @for (hit of shownHits(); track hit.path) {
+              <tr>
+                <td>
+                  <a cngLink [routerLink]="['/projects', project(), 'entries', 'view']" [queryParams]="{ path: hit.path }">{{ hit.summary }}</a>
+                  <div class="am-muted path">{{ hit.path }}</div>
+                </td>
+                <td>{{ kindLabel[hit.kind] }}</td>
+                <td cngNum>{{ hit.score.toFixed(4) }}</td>
+                <td>{{ hit.updated_at | date: 'dd.MM.yyyy' }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      } @else {
+        <cng-empty heading="Nichts gefunden" [icon]="iconSearch">
+          @if (status() === 'expired' || status() === 'superseded') {
+            Die Bedeutungssuche findet nur gültige Einträge. Für verfallene oder ersetzte die Liste filtern.
+          } @else {
+            Weniger Wörter versuchen oder eine andere Art wählen.
+          }
+        </cng-empty>
+      }
+    }
+  } @else {
+    @if (listing.isLoading() && !listing.value()) {
+      <cng-spinner />
+    } @else if (listing.error()) {
+      <cng-alert status="negative">Die Einträge ließen sich nicht laden.</cng-alert>
+    } @else {
+      <p class="am-muted">{{ filtered().length }} von {{ listing.value()?.length ?? 0 }} Einträgen</p>
+      @if (filtered().length) {
+        <table cngTable>
+          <thead>
+            <tr><th>Eintrag</th><th>Art</th><th>Status</th><th cngNum>Version</th><th>Geändert</th></tr>
+          </thead>
+          <tbody>
+            @for (entry of filtered(); track entry.path) {
+              <tr>
+                <td>
+                  <a cngLink [routerLink]="['/projects', project(), 'entries', 'view']" [queryParams]="{ path: entry.path }">{{ entry.summary }}</a>
+                  <div class="am-muted path">{{ entry.path }}</div>
+                </td>
+                <td>{{ kindLabel[entry.kind] }}</td>
+                <td><cng-badge [status]="entryStatus(entry).badge">{{ entryStatus(entry).label }}</cng-badge></td>
+                <td cngNum>{{ entry.version }}</td>
+                <td>{{ entry.updated_at | date: 'dd.MM.yyyy HH:mm' }}, {{ entry.author }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      } @else {
+        <cng-empty heading="Keine Einträge">Für diese Auswahl ist nichts gespeichert. Agenten halten Entscheidungen, Regeln und Fakten mit <code>remember</code> fest.</cng-empty>
+      }
+    }
+  }
+</section>

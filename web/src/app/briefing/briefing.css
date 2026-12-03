@@ -1,0 +1,61 @@
+am-briefing .actions {
+  display: flex;
+  gap: var(--cng-space-3);
+}
+
+am-briefing p {
+  margin: 0;
+}
+
+am-briefing .markdown,
+am-briefing .raw {
+  margin: 0;
+  padding: var(--cng-space-6);
+  background: var(--cng-layer-1);
+  border: 1px solid var(--cng-border-subtle);
+  border-radius: var(--cng-radius-surface);
+}
+
+am-briefing .raw {
+  font-family: var(--cng-font-mono);
+  font-size: var(--cng-fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+am-briefing .markdown {
+  max-width: 60rem;
+  line-height: 1.6;
+}
+
+am-briefing .markdown :is(h1,
+am-briefing h2,
+am-briefing h3) {
+  margin: var(--cng-space-6) 0 var(--cng-space-3);
+  color: var(--cng-text-heading);
+}
+
+am-briefing .markdown :is(h1,
+am-briefing h2,
+am-briefing h3):first-child {
+  margin-top: 0;
+}
+
+am-briefing .markdown h1 {
+  font-size: var(--cng-fs-h2);
+}
+
+am-briefing .markdown h2 {
+  font-size: var(--cng-fs-h3);
+}
+
+am-briefing .markdown :is(p,
+am-briefing ul,
+am-briefing ol) {
+  margin: 0 0 var(--cng-space-3);
+}
+
+am-briefing .markdown code {
+  font-family: var(--cng-font-mono);
+  font-size: 0.9em;
+}

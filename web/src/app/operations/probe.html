@@ -1,0 +1,47 @@
+<section class="am-page">
+  <h1>Suchprobe</h1>
+  <p class="am-muted">
+    Zeigt für eine Anfrage die Kosinus-Distanz zu jedem nahen gültigen Eintrag von {{ project() }}, ohne
+    Schwelle. Die Suche nach Bedeutung nimmt nur Einträge oberhalb des Strichs; die Wortsuche findet
+    Einträge unabhängig davon.
+  </p>
+  <form class="inline" (ngSubmit)="run()">
+    <cng-form-field class="grow" label="Anfrage">
+      <input cngInput name="query" [ngModel]="text()" (ngModelChange)="text.set($event)" />
+    </cng-form-field>
+    <button cngButton="primary" type="submit" [disabled]="!text().trim()">Prüfen</button>
+  </form>
+
+  @if (probe.isLoading()) {
+    <cng-spinner />
+  } @else if (probe.error()) {
+    <cng-alert status="negative">Die Probe ging schief.</cng-alert>
+  } @else if (probe.value(); as p) {
+    <p class="am-muted">
+      {{ p.hits.length }} {{ p.hits.length === 1 ? 'Eintrag' : 'Einträge' }} geprüft, {{ found() }} würde die Suche liefern. Schwelle:
+      Distanz {{ p.max_distance.toLocaleString('de-DE') }}.
+    </p>
+    <table cngTable class="probe">
+      <thead><tr><th>Eintrag</th><th>Art</th><th class="bar-col">Distanz</th><th cngNum>Wert</th><th>Wörter</th></tr></thead>
+      <tbody>
+        @for (row of rows(); track $index) {
+          @if (isThreshold(row)) {
+            <tr class="threshold"><td colspan="5">Schwelle {{ row.threshold.toLocaleString('de-DE') }}: darunter nimmt die Suche nach Bedeutung nichts mehr</td></tr>
+          } @else {
+            @let r = hitOf(row);
+            <tr [class.dropped]="!r.found">
+              <td>
+                <a cngLink [routerLink]="['/projects', asked()?.project ?? project(), 'entries', 'view']" [queryParams]="{ path: r.hit.path }">{{ r.hit.summary }}</a>
+                <div class="am-muted path">{{ r.hit.path }}</div>
+              </td>
+              <td>{{ kindLabel[r.hit.kind] }}</td>
+              <td class="bar-col"><span class="track"><span class="bar" [style.width]="width(r.hit.distance)"></span><span class="mark" [style.left]="width(p.max_distance)"></span></span></td>
+              <td cngNum>{{ r.hit.distance.toFixed(3) }}</td>
+              <td>@if (r.hit.words) { <cng-badge status="info">ja</cng-badge> }</td>
+            </tr>
+          }
+        }
+      </tbody>
+    </table>
+  }
+</section>

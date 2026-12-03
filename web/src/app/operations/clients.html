@@ -1,0 +1,26 @@
+<section class="am-page">
+  <h1>Zugänge</h1>
+  <p class="am-muted">
+    Jeder Zugang hat einen eigenen Token; gespeichert ist nur dessen Hash. Neue Zugänge legt
+    <code>agent-memory-server client add &lt;name&gt;</code> auf dem Server an.
+  </p>
+  @if (clients.isLoading() && !clients.value()) {
+    <cng-spinner />
+  } @else if (clients.error()) {
+    <cng-alert status="negative">Die Zugänge ließen sich nicht laden.</cng-alert>
+  } @else {
+    <table cngTable>
+      <thead><tr><th>Zugang</th><th>Angelegt</th><th>Zuletzt benutzt</th><th cngNum>Browser-Sitzungen</th></tr></thead>
+      <tbody>
+        @for (c of clients.value() ?? []; track c.name) {
+          <tr>
+            <td>{{ c.name }}@if (c.name === auth.client()) { <span class="am-muted"> (du)</span> }</td>
+            <td>{{ c.created_at | date: 'dd.MM.yyyy HH:mm' }}</td>
+            <td>{{ c.last_used_at ? (c.last_used_at | date: 'dd.MM.yyyy HH:mm') : 'nie' }}</td>
+            <td cngNum>{{ c.web_sessions }}</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  }
+</section>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">agent-memory — indexed pages</title>
+  <path fill="#42b4ff" d="M4 23 38 6l22 10-34 17Z"/>
+  <path fill="#42b4ff" d="M4 30l22 10 34-17v8L26 48 4 38Z"/>
+  <path fill="#42b4ff" d="M4 44l22 10 34-17v7L26 61 4 51Z"/>
+  <path fill="#ffffff" d="M25 12l8-4 21 10-8 4Z"/>
+  <path fill="#ff9900" d="M46 22l8-4v13l-4-1-4 5Z"/>
+</svg>

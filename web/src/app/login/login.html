@@ -1,0 +1,24 @@
+<main class="login">
+  <form class="card" (ngSubmit)="submit()">
+    <h1>
+      <img src="favicon.svg" alt="" width="28" height="28" />
+      agent-memory
+    </h1>
+    <p class="am-muted">Mit dem Token eines Zugangs anmelden. Er bleibt nur im Server gespeichert, der Browser bekommt ein Sitzungscookie.</p>
+    <cng-form-field label="Token" helper="Zugang anlegen: agent-memory-server client add <name>">
+      <input
+        cngInput
+        type="password"
+        name="token"
+        autocomplete="current-password"
+        [ngModel]="token()"
+        (ngModelChange)="token.set($event)"
+        autofocus
+      />
+    </cng-form-field>
+    @if (error(); as message) {
+      <cng-alert status="negative">{{ message }}</cng-alert>
+    }
+    <button cngButton="primary" type="submit" [disabled]="busy()">Anmelden</button>
+  </form>
+</main>

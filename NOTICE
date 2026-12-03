@@ -1,0 +1,9 @@
+agent-memory
+Copyright 2026 odinscode
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The web interface bundles Carbide NG (@odinscode/carbide-ng-*, Apache License 2.0), which
+includes third-party material under its own licenses: Red Hat Text, Red Hat Display and
+JetBrains Mono (SIL Open Font License 1.1), color values from Cloudscape (Apache License 2.0)
+and icons from the Carbon Design System, Copyright IBM Corp. 2016, 2023 (Apache License 2.0).

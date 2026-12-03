@@ -1,0 +1,67 @@
+<section class="am-page">
+  <a cngLink [routerLink]="['/projects', project(), 'skills']">← Alle Skills</a>
+  <header class="head">
+    <h1>{{ name() }}</h1>
+    <p class="am-muted">{{ owner() ? 'Skill des Projekts ' + owner() : 'globaler Skill' }}</p>
+  </header>
+  @if (message(); as m) {
+    <cng-alert [status]="m.status">{{ m.text }}</cng-alert>
+  }
+  @if (versions.isLoading() && !versions.value()) {
+    <cng-spinner />
+  } @else if (versions.error()) {
+    <cng-alert status="negative">Den Skill gibt es nicht oder er ließ sich nicht laden.</cng-alert>
+  } @else {
+    <div class="layout">
+      <section>
+        <h2>Versionen</h2>
+        <ol class="version-list">
+          @for (v of versions.value() ?? []; track v.version) {
+            <li>
+              <button type="button" class="version" [class.selected]="shownVersion() === v.version" (click)="choose(v.version)">
+                <span class="row">
+                  <strong>Version {{ v.version }}</strong>
+                  @if (v.current) { <cng-badge status="positive">aktuell</cng-badge> }
+                </span>
+                <span class="am-muted">{{ v.changed_at | date: 'dd.MM.yyyy HH:mm' }}, {{ v.author }}</span>
+                <span class="line">{{ v.description }}</span>
+                <span class="am-muted line">{{ v.files }} {{ v.files === 1 ? 'Datei' : 'Dateien' }}</span>
+              </button>
+            </li>
+          }
+        </ol>
+      </section>
+      <section class="files">
+        @if (skill.value(); as s) {
+          <div class="am-title-row">
+            <h2>Version {{ s.version }}</h2>
+            @if (shownVersion() !== currentVersion()) {
+              <button cngButton="primary" type="button" [disabled]="busy()" (click)="restore(s.version)">Als neue Version zurückholen</button>
+            }
+          </div>
+          <p class="am-muted">{{ s.description }}</p>
+          <nav class="file-tabs" aria-label="Dateien">
+            @for (f of s.files; track f.path) {
+              <button type="button" class="file" [class.selected]="file()?.path === f.path" (click)="openFile.set(f.path)">
+                {{ f.path }}@if (f.executable) { <span class="am-muted"> (ausführbar)</span> }
+              </button>
+            }
+          </nav>
+          @if (file(); as f) {
+            @if (f.base64) {
+              <p class="am-muted">Binärdatei, {{ f.content.length }} Zeichen Base64.</p>
+            } @else {
+              <pre class="file-content">{{ f.content }}</pre>
+            }
+            @if (diff(); as lines) {
+              <h3>Was sich bis zur aktuellen Version {{ currentVersion() }} geändert hat</h3>
+              <cng-diff [before]="lines.before" [after]="lines.after" [beforeLabel]="'Version ' + shownVersion()" [afterLabel]="'Version ' + currentVersion()" [labels]="diffLabels" />
+            }
+          }
+        } @else if (skill.isLoading()) {
+          <cng-spinner />
+        }
+      </section>
+    </div>
+  }
+</section>

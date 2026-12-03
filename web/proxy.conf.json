@@ -1,0 +1,13 @@
+{
+  "/auth": { "target": "http://127.0.0.1:7601" },
+  "/projects": { "target": "http://127.0.0.1:7601" },
+  "/context": { "target": "http://127.0.0.1:7601" },
+  "/state": { "target": "http://127.0.0.1:7601" },
+  "/entries": { "target": "http://127.0.0.1:7601" },
+  "/search": { "target": "http://127.0.0.1:7601" },
+  "/sessions": { "target": "http://127.0.0.1:7601" },
+  "/task-lists": { "target": "http://127.0.0.1:7601" },
+  "/next-task": { "target": "http://127.0.0.1:7601" },
+  "/skills": { "target": "http://127.0.0.1:7601" },
+  "/graphs": { "target": "http://127.0.0.1:7601" }
+}

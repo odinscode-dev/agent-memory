@@ -1,0 +1,33 @@
+<section class="am-page am-narrow">
+  <a cngLink [routerLink]="['/projects', project(), 'lists']">← Alle Listen</a>
+  <h1>Neue Aufgabenliste</h1>
+  @if (error(); as message) {
+    <cng-alert status="negative">{{ message }}</cng-alert>
+  }
+  <form class="am-form" (ngSubmit)="save()">
+    <cng-form-field label="Titel">
+      <input cngInput name="title" [ngModel]="title()" (ngModelChange)="title.set($event)" required />
+    </cng-form-field>
+    <cng-form-field label="Kurzname" helper="Kleinbuchstaben, Ziffern, Punkt, Bindestrich; damit sprechen Agenten die Liste an."
+      [error]="name() && !nameValid() ? 'Nur a–z, 0–9, Punkt, Bindestrich und Unterstrich, erstes Zeichen Buchstabe oder Ziffer; nicht „new“.' : undefined">
+      <input cngInput name="name" [ngModel]="name()" (ngModelChange)="name.set($event)" required />
+    </cng-form-field>
+    <cng-form-field label="Beschreibung" helper="Worum es geht; der Agent bekommt sie mit jeder Aufgabe.">
+      <textarea cngTextarea rows="3" name="description" [ngModel]="description()" (ngModelChange)="description.set($event)"></textarea>
+    </cng-form-field>
+    <cng-form-field label="Regeln" helper="Gilt für alle Aufgaben der Liste.">
+      <textarea cngTextarea rows="3" name="rules" [ngModel]="rules()" (ngModelChange)="rules.set($event)"></textarea>
+    </cng-form-field>
+    <cng-form-field label="Aufgaben" helper="Eine Aufgabe je Zeile, optional mit Ticketnummer davor (MEM-9 Titel); Fertig-Kriterien als folgende Zeilen mit „- “.">
+      <textarea cngTextarea rows="8" name="tasks" [ngModel]="taskText()" (ngModelChange)="taskText.set($event)"></textarea>
+    </cng-form-field>
+    <label class="am-check">
+      <input type="checkbox" name="autopilot" [checked]="autopilot()" (change)="autopilot.set($any($event.target).checked)" />
+      Autopilot: Agenten arbeiten die Liste ohne Rückfrage ab
+    </label>
+    <p class="am-muted">{{ tasks().length }} {{ tasks().length === 1 ? 'Aufgabe' : 'Aufgaben' }} erkannt.</p>
+    <div>
+      <button cngButton="primary" type="submit" [disabled]="!canSave()">Liste anlegen</button>
+    </div>
+  </form>
+</section>

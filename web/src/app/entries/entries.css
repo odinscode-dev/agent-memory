@@ -1,0 +1,24 @@
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--cng-space-4);
+}
+
+.filters button {
+  margin-block-start: calc(var(--cng-fs-label) * 1.5 + var(--cng-space-2));
+}
+
+.grow {
+  flex: 1 1 20rem;
+}
+
+.path {
+  font-family: var(--cng-font-mono);
+  font-size: var(--cng-fs-small);
+}
+
+h2 {
+  margin: 0;
+  font-size: var(--cng-fs-h3);
+}

@@ -1,0 +1,40 @@
+name: agent-memory
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_DB: memory
+      POSTGRES_USER: memory
+      POSTGRES_PASSWORD: ${MEMORY_DB_PASSWORD:?Set a persistent hexadecimal database password}
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "memory", "-d", "memory"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9
+    command: ["--model-id", "BAAI/bge-m3", "--auto-truncate", "--max-batch-tokens", "4096"]
+    environment:
+      TOKENIZATION_WORKERS: "2"
+      RAYON_NUM_THREADS: "2"
+    mem_limit: 4g
+    cpus: 2
+    volumes:
+      - models:/data
+  server:
+    image: ghcr.io/odinscode-dev/agent-memory-server:main
+    depends_on:
+      db:
+        condition: service_healthy
+      embeddings:
+        condition: service_started
+    ports:
+      - "127.0.0.1:7600:7600"
+    environment:
+      AGENT_MEMORY_DATABASE_URL: postgres://memory:${MEMORY_DB_PASSWORD}@db:5432/memory
+      AGENT_MEMORY_EMBEDDINGS_URL: http://embeddings:80
+volumes:
+  database:
+  models:

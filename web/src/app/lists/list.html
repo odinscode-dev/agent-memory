@@ -1,0 +1,160 @@
+<section class="am-page">
+  <a cngLink [routerLink]="['/projects', project(), 'lists']">← Alle Listen</a>
+  @if (detail.isLoading() && !detail.value()) {
+    <cng-spinner />
+  } @else if (detail.error()) {
+    <cng-alert status="negative">Die Liste ließ sich nicht laden.</cng-alert>
+  } @else if (detail.value(); as d) {
+    <header class="head">
+      <h1>{{ d.summary.title }}</h1>
+      <p class="am-muted">
+        {{ d.summary.name }} ·
+        {{ d.summary.status === 'closed' ? 'geschlossen' : 'offen' }} ·
+        Autopilot {{ d.summary.autopilot ? 'an' : 'aus' }} ·
+        angelegt {{ d.summary.created_at | date: 'dd.MM.yyyy HH:mm' }} von {{ d.summary.created_by }}
+      </p>
+      <cng-meter
+        label="Fortschritt"
+        [value]="d.summary.counts.done"
+        [max]="total(d.summary.counts) || 1"
+        [valueText]="d.summary.counts.done + ' von ' + total(d.summary.counts) + ' erledigt'"
+      />
+      <p class="am-muted">
+        {{ d.summary.counts.done }} von {{ total(d.summary.counts) }} erledigt ·
+        {{ d.summary.counts.in_progress }} in Arbeit ·
+        {{ d.summary.counts.needs_input }} Rückfragen ·
+        {{ d.summary.counts.failed }} gescheitert ·
+        gearbeitet {{ minutes(workedSeconds()) }} min
+      </p>
+    </header>
+
+    @if (error(); as message) {
+      <cng-alert status="negative">{{ message }}</cng-alert>
+    }
+
+    @if (texts(); as t) {
+      <form class="am-form" (ngSubmit)="saveTexts()">
+        <cng-form-field label="Titel">
+          <input cngInput name="title" [ngModel]="t.title" (ngModelChange)="texts.set({ title: $event, description: t.description, rules: t.rules })" required />
+        </cng-form-field>
+        <cng-form-field label="Beschreibung">
+          <textarea cngTextarea rows="4" name="description" [ngModel]="t.description" (ngModelChange)="texts.set({ title: t.title, description: $event, rules: t.rules })"></textarea>
+        </cng-form-field>
+        <cng-form-field label="Regeln">
+          <textarea cngTextarea rows="4" name="rules" [ngModel]="t.rules" (ngModelChange)="texts.set({ title: t.title, description: t.description, rules: $event })"></textarea>
+        </cng-form-field>
+        <div class="buttons">
+          <button cngButton="primary" type="submit" [disabled]="busy() !== null || !t.title.trim()">Speichern</button>
+          <button cngButton="ghost" type="button" (click)="texts.set(null)">Abbrechen</button>
+        </div>
+      </form>
+    } @else {
+      <div class="about">
+        <section>
+          <h2>Beschreibung</h2>
+          <p class="text">{{ d.description || '–' }}</p>
+        </section>
+        <section>
+          <h2>Regeln</h2>
+          <p class="text">{{ d.rules || '–' }}</p>
+        </section>
+      </div>
+      @if (d.summary.status === 'open') {
+        <div>
+          <button cngButton type="button" (click)="texts.set({ title: d.summary.title, description: d.description, rules: d.rules })">Titel, Beschreibung und Regeln ändern</button>
+        </div>
+      }
+    }
+
+    <section>
+      <h2>Aufgaben</h2>
+      <ol class="tasks">
+        @for (task of d.tasks; track task.ref) {
+          <li [id]="'task-' + task.ref" [class.waiting]="task.status === 'needs_input'">
+            <div class="task-head">
+              <span class="ref">{{ task.ref }}</span>
+              <span class="title">{{ task.title }}</span>
+              <cng-badge [status]="statusBadge[task.status]">{{ statusLabel[task.status] }}</cng-badge>
+            </div>
+            @if (meta(task); as line) {
+              <p class="am-muted meta">{{ line }}</p>
+            }
+            @if (task.body) {
+              <p class="text">{{ task.body }}</p>
+            }
+            @if (task.criteria.length) {
+              <ul class="criteria">
+                @for (criterion of task.criteria; track $index) {
+                  <li>
+                    <span>{{ criterion }}</span>
+                    @if (task.evidence[$index]; as evidence) {
+                      <span class="evidence">✓ {{ evidence }}</span>
+                    }
+                  </li>
+                }
+              </ul>
+            }
+            @if (task.result) {
+              <p class="text"><strong>Ergebnis:</strong> {{ task.result }}</p>
+            }
+            @if (task.note && task.status !== 'needs_input') {
+              <p class="text am-muted"><strong>{{ task.answer ? 'Frage' : 'Notiz' }}:</strong> {{ task.note }}</p>
+            }
+            @if (task.answer) {
+              <p class="text"><strong>Antwort:</strong> {{ task.answer }}</p>
+            }
+            @if (task.status === 'needs_input') {
+              <div class="question">
+                <p class="text"><strong>Frage:</strong> {{ task.note }}</p>
+                <cng-form-field label="Antwort" helper="Die Aufgabe ist danach wieder offen; der nächste Agent bekommt sie mit der Antwort.">
+                  <textarea
+                    cngTextarea
+                    rows="3"
+                    [name]="'answer-' + task.ref"
+                    [ngModel]="draft(task.ref)"
+                    (ngModelChange)="setDraft(task.ref, $event)"
+                  ></textarea>
+                </cng-form-field>
+                <button cngButton="primary" type="button" [disabled]="busy() !== null || !draft(task.ref).trim()" (click)="answer(task)">
+                  Antworten
+                </button>
+              </div>
+            }
+          </li>
+        }
+      </ol>
+    </section>
+
+    @if (d.report; as report) {
+      <section>
+        <h2>Abschlussbericht</h2>
+        <pre class="report">{{ report }}</pre>
+      </section>
+    } @else if (d.summary.status === 'open') {
+      <section class="close">
+        @if (confirmClose()) {
+          <p>Liste wirklich schließen? Offene Aufgaben bleiben offen, aber kein Agent nimmt sie mehr.</p>
+          <div class="buttons">
+            <button cngButton="negative" type="button" [disabled]="busy() !== null" (click)="close()">Schließen</button>
+            <button cngButton="ghost" type="button" (click)="confirmClose.set(false)">Abbrechen</button>
+          </div>
+        } @else {
+          <button cngButton type="button" (click)="confirmClose.set(true)">Liste schließen …</button>
+        }
+      </section>
+    }
+
+    <section>
+      <h2>Protokoll</h2>
+      <ol class="log">
+        @for (line of d.log; track $index) {
+          <li>
+            <span class="am-muted">{{ line.at | date: 'dd.MM. HH:mm' }}</span>
+            <span>{{ logLabel[line.kind] ?? line.kind }}@if (line.ref) { {{ line.ref }}}</span>
+            <span class="log-text">{{ line.text }}</span>
+          </li>
+        }
+      </ol>
+    </section>
+  }
+</section>

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "with recursive replaced(id) as (\n               select to_id from relations where from_id = $2 and kind = 'supersedes'\n               union\n               select r.to_id from relations r join replaced p on r.from_id = p.id\n               where r.kind = 'supersedes'\n           )\n           select exists (select 1 from replaced where id = $1) as \"cycle!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cycle!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b783e9f2be2b7ef7a46010ab675f7e9888ce27ea4febad643c43d37f0148e977"
+}

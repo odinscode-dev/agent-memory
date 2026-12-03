@@ -1,0 +1,14 @@
+/target
+.env
+
+# Decision log, kept locally and out of git history
+/decisions/
+
+# Editor settings
+/.idea/
+
+# Web application: dependencies and build output
+/web/node_modules/
+/web/dist/
+/web/.angular/
+graphify-out/

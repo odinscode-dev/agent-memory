@@ -1,0 +1,69 @@
+<section class="am-page">
+  <h1>Sitzungen</h1>
+  @if (sessions.isLoading() && !sessions.value()) {
+    <cng-spinner />
+  } @else if (sessions.error()) {
+    <cng-alert status="negative">Die Sitzungen ließen sich nicht laden.</cng-alert>
+  } @else {
+    <p class="am-muted">
+      @if (shown() >= 200) {
+        Die letzten {{ shown() }} Sitzungen; im ganzen Projekt {{ waiting() === 1 ? 'ist' : 'sind' }} {{ waiting() }} nicht verdichtet.
+      } @else {
+        {{ shown() }} {{ shown() === 1 ? 'Sitzung' : 'Sitzungen' }}, davon {{ waiting() }} nicht verdichtet.
+      }
+    </p>
+    @if (discardError(); as e) {
+      <cng-alert status="negative">{{ e }}</cng-alert>
+    }
+    <am-condense-result class="condense" [project]="project()" />
+    @if (waiting() > 0) {
+      <am-condense class="condense" [project]="project()" (finished)="condensed()" />
+    }
+    <table cngTable>
+      <thead>
+        <tr>
+          <th>Sitzung</th><th>Agent</th><th>Begonnen</th><th cngNum>Dauer (min)</th><th>Ende</th>
+          <th>Verdichtet</th><th cngNum>Verdichtet (KiB)</th><th>Aktion</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (s of sessions.value() ?? []; track s.id) {
+          <tr>
+            <td><code>{{ s.id }}</code></td>
+            <td>{{ s.agent }}</td>
+            <td>{{ s.started_at | date: 'dd.MM.yyyy HH:mm' }}</td>
+            <td cngNum>{{ minutes(s) ?? '–' }}</td>
+            <td>{{ s.ended_at ? (s.end_reason || 'beendet') : 'läuft oder offen' }}</td>
+            <td>
+              @if (s.needs_condensing) {
+                <cng-badge status="critical">offen</cng-badge>
+              } @else if (s.discarded_at) {
+                <cng-badge status="neutral">verworfen</cng-badge>
+              } @else if (s.condensed_at) {
+                {{ s.condensed_at | date: 'dd.MM. HH:mm' }}
+              } @else {
+                –
+              }
+            </td>
+            <td cngNum>{{ kib(s.condensed_bytes) }}</td>
+            <td>
+              @if (s.needs_condensing) {
+                <button
+                  cngButton="ghost"
+                  type="button"
+                  [disabled]="discarding() === s.id"
+                  title="Nicht verdichten, etwa weil der Verlauf auf einem anderen Rechner liegt"
+                  (click)="discard(s)"
+                >
+                  Verwerfen
+                </button>
+              }
+            </td>
+          </tr>
+        } @empty {
+          <tr><td colspan="8" class="am-muted">Keine Sitzungen.</td></tr>
+        }
+      </tbody>
+    </table>
+  }
+</section>

@@ -1,0 +1,7 @@
+target
+decisions
+.env
+.git
+web/node_modules
+web/dist
+web/.angular

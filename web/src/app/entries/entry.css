@@ -1,0 +1,141 @@
+h2 {
+  margin: 0 0 var(--cng-space-3);
+  font-size: var(--cng-fs-h3);
+  color: var(--cng-text-heading);
+}
+
+p {
+  margin: 0;
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-2);
+}
+
+.head h1 {
+  margin: 0;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cng-space-3);
+}
+
+.text {
+  white-space: pre-wrap;
+}
+
+.overview {
+  font-weight: 600;
+}
+
+.body {
+  margin: 0;
+  padding: var(--cng-space-5);
+  background: var(--cng-layer-1);
+  border: 1px solid var(--cng-border-subtle);
+  border-radius: var(--cng-radius-surface);
+  font-family: var(--cng-font-mono);
+  font-size: var(--cng-fs-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.none {
+  margin-block-end: var(--cng-space-4);
+}
+
+.relations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-2);
+  margin: 0 0 var(--cng-space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.relations li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cng-space-3);
+}
+
+.rel-kind {
+  min-width: 8rem;
+}
+
+.relation-forms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-4);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--cng-space-4);
+}
+
+.inline button {
+  margin-block-start: calc(var(--cng-fs-label) * 1.5 + var(--cng-space-2));
+}
+
+.grow {
+  flex: 1 1 20rem;
+}
+
+.versions {
+  display: grid;
+  grid-template-columns: minmax(14rem, 20rem) 1fr;
+  gap: var(--cng-space-5);
+  align-items: start;
+}
+
+.version-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.version {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-1);
+  width: 100%;
+  padding: var(--cng-space-3) var(--cng-space-4);
+  background: var(--cng-layer-1);
+  border: 1px solid var(--cng-border-subtle);
+  border-radius: var(--cng-radius-control);
+  color: var(--cng-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.version.selected {
+  border-color: var(--cng-accent);
+  background: var(--cng-accent-soft);
+}
+
+.version .line {
+  font-size: var(--cng-fs-small);
+}
+
+.diff-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-2);
+  min-width: 0;
+}
+
+
+

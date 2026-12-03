@@ -1,0 +1,46 @@
+<section class="am-page">
+  <div class="am-title-row">
+    <h1>Aufgabenlisten</h1>
+    <a cngButton="primary" [routerLink]="['/projects', project(), 'lists', 'new']">Neue Liste</a>
+  </div>
+  <label class="am-check">
+    <input type="checkbox" [checked]="showClosed()" (change)="showClosed.set($any($event.target).checked)" />
+    Geschlossene Listen zeigen
+  </label>
+  @if (lists.isLoading() && !lists.value()) {
+    <cng-spinner />
+  } @else if (lists.error()) {
+    <cng-alert status="negative">Die Listen ließen sich nicht laden.</cng-alert>
+  } @else {
+    <table cngTable>
+      <thead>
+        <tr>
+          <th>Liste</th>
+          <th>Stand</th>
+          <th cngNum>Erledigt</th>
+          <th cngNum>Rückfragen</th>
+          <th>Angelegt</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (list of lists.value() ?? []; track list.name) {
+          <tr>
+            <td><a cngLink [routerLink]="['/projects', project(), 'lists', list.name]">{{ list.title }}</a> <span class="am-muted">{{ list.name }}</span></td>
+            <td>
+              @if (list.status === 'closed') {
+                <cng-badge status="neutral">geschlossen</cng-badge>
+              } @else {
+                <cng-badge status="info">offen</cng-badge>
+              }
+            </td>
+            <td cngNum>{{ list.counts.done }} / {{ total(list.counts) }}</td>
+            <td cngNum>{{ list.counts.needs_input }}</td>
+            <td>{{ list.created_at | date: 'dd.MM.yyyy' }}, {{ list.created_by }}</td>
+          </tr>
+        } @empty {
+          <tr><td colspan="5" class="am-muted">Keine Listen.</td></tr>
+        }
+      </tbody>
+    </table>
+  }
+</section>

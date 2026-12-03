@@ -1,0 +1,255 @@
+<section class="am-page wide">
+  <div class="am-head">
+    <div class="titles">
+      <span class="am-label">Übersicht</span>
+      @if (data()) {
+        <cng-status-line class="headline" [tone]="waiting.count() > 0 ? 'warn' : 'ok'">{{ headline() }}</cng-status-line>
+      } @else {
+        <h1>Übersicht</h1>
+      }
+    </div>
+    <div class="actions">
+      @if (waiting.checkedAt(); as checked) {
+        <span class="am-muted am-small">Stand {{ checked | date: 'HH:mm' }}</span>
+      }
+      <button cngButton="ghost" type="button" (click)="waiting.reload()">
+        <cng-icon [icon]="iconRenew" />
+        Aktualisieren
+      </button>
+    </div>
+  </div>
+
+  @if (waiting.overview.isLoading() && !data()) {
+    <cng-spinner />
+  } @else if (waiting.overview.error() && !data()) {
+    <cng-alert status="negative">Die Übersicht ließ sich nicht laden.</cng-alert>
+  } @else if (data(); as d) {
+    @if (results.latest(null)) {
+      <section class="am-panel result" aria-label="Letztes Verdichten">
+        <am-condense-result />
+      </section>
+    }
+    <div class="top">
+      <section class="am-panel flush" [class.wants]="waiting.count() > 0" aria-labelledby="waiting-heading">
+        <div class="am-panel-head">
+          <span class="heading" id="waiting-heading">Wartet auf dich</span>
+          @if (waiting.count() > 0) {
+            <cng-badge status="critical">{{ waiting.count() }}</cng-badge>
+            <span class="end">
+              <div cngSegments aria-label="Art">
+                <label cngSegment>
+                  <input type="radio" name="waiting-filter" [checked]="shownFilter() === 'all'" (change)="filter.set('all')" />
+                  Alle
+                </label>
+                @if (questions().length) {
+                  <label cngSegment>
+                    <input type="radio" name="waiting-filter" [checked]="shownFilter() === 'questions'" (change)="filter.set('questions')" />
+                    Rückfragen {{ questions().length }}
+                  </label>
+                }
+                @if (failed().length) {
+                  <label cngSegment>
+                    <input type="radio" name="waiting-filter" [checked]="shownFilter() === 'failed'" (change)="filter.set('failed')" />
+                    Gescheitert {{ failed().length }}
+                  </label>
+                }
+                @if (uncondensed().length) {
+                  <label cngSegment>
+                    <input type="radio" name="waiting-filter" [checked]="shownFilter() === 'condense'" (change)="filter.set('condense')" />
+                    Verdichten {{ uncondensed().length }}
+                  </label>
+                }
+              </div>
+            </span>
+          }
+        </div>
+
+        @if (waiting.count() === 0) {
+          <p class="calm">Die Agenten kommen ohne dich zurecht.</p>
+        }
+        @if (show('questions')) {
+          @for (q of questions(); track q.project + q.list + q.ref; let firstRow = $first) {
+            <article class="wait" [attr.data-open]="firstRow ? '' : null">
+              <cng-badge status="critical">Rückfrage</cng-badge>
+              <div class="what">
+                <span class="am-muted am-small">
+                  <b class="strong">{{ q.project }}</b> · {{ q.list_title }} · <span class="am-mono">{{ q.ref }}</span> {{ q.title }}
+                </span>
+                <p class="question">{{ q.question }}</p>
+                <span class="am-quiet am-small">{{ since(q.since) }} · die Aufgabe ist geparkt, der Agent macht mit anderem weiter</span>
+                @if (firstRow) {
+                  <div class="answer">
+                    <textarea
+                      cngInput
+                      rows="2"
+                      aria-label="Antwort"
+                      placeholder="Antwort für den Agenten (Strg+Enter sendet)"
+                      [ngModel]="answer()"
+                      (ngModelChange)="answer.set($event)"
+                      (keydown)="onKey($event, q)"
+                    ></textarea>
+                    <button cngButton="primary" type="button" [disabled]="!answer().trim() || sending()" (click)="send(q)">
+                      <cng-icon [icon]="iconSend" />
+                      Antworten
+                    </button>
+                  </div>
+                  @if (sendError()) {
+                    <cng-alert status="negative">Die Antwort ging nicht durch.</cng-alert>
+                  }
+                }
+              </div>
+              <a cngLink class="am-small" [routerLink]="['/projects', q.project, 'lists', q.list]" [fragment]="q.ref">Zur Aufgabe →</a>
+            </article>
+          }
+        }
+        @if (show('failed')) {
+          @for (f of failed(); track f.project + f.list + f.ref) {
+            <article class="wait">
+              <cng-badge status="negative">Gescheitert</cng-badge>
+              <div class="what">
+                <span class="am-muted am-small">
+                  <b class="strong">{{ f.project }}</b> · {{ f.list_title }} · <span class="am-mono">{{ f.ref }}</span> {{ f.title }}
+                </span>
+                <p>{{ f.question || 'Ohne Begründung aufgegeben.' }}</p>
+                <span class="am-quiet am-small">{{ f.since | date: 'dd.MM. HH:mm' }}</span>
+              </div>
+              <a cngButton="secondary" [routerLink]="['/projects', f.project, 'lists', f.list]" [fragment]="f.ref">Ansehen</a>
+            </article>
+          }
+        }
+        @if (show('condense') && uncondensed().length) {
+          <article class="wait">
+            <cng-badge status="info">Verdichten</cng-badge>
+            <div class="what">
+              <p>
+                Nicht verdichtete Sitzungen:
+                @for (p of uncondensed(); track p.name; let last = $last) {
+                  <a cngLink [routerLink]="['/projects', p.name, 'sessions']">{{ p.name }}</a> ({{ p.uncondensed_sessions }}){{ last ? '' : ', ' }}
+                }
+              </p>
+              <span class="am-quiet am-small">Bis dahin fehlt den Agenten, was dort entschieden wurde. Haiku verdichtet über die CLI auf deinem Rechner.</span>
+              <am-condense label="Alle verdichten" (finished)="waiting.reload()" />
+            </div>
+          </article>
+        }
+      </section>
+
+      <section class="am-panel side" aria-labelledby="active-heading">
+        <div class="am-panel-head">
+          <span class="heading" id="active-heading">Gerade aktiv</span>
+          <span class="end am-muted am-small">{{ activeAgents() === 1 ? '1 Agent' : activeAgents() + ' Agenten' }}</span>
+        </div>
+        @for (a of d.active; track a.project + a.list + a.ref) {
+          <div class="agent">
+            <div class="am-row">
+              <span class="am-alive on pulse" aria-hidden="true"></span>
+              <b class="strong">{{ a.client ?? a.session }}</b>
+              <span class="end am-muted am-small">{{ since(a.started_at) }}</span>
+            </div>
+            <a cngLink class="am-small" [routerLink]="['/projects', a.project, 'lists', a.list]" [fragment]="a.ref">
+              {{ a.project }} · <span class="am-mono">{{ a.ref }}</span> {{ a.title }}
+            </a>
+            <span class="am-quiet am-small">Reservierung bis {{ a.lease_until | date: 'HH:mm' }}</span>
+          </div>
+          <hr class="am-rule" />
+        }
+        @for (e of d.embedding; track e.project) {
+          <div class="agent">
+            <div class="am-row">
+              <span class="am-alive" aria-hidden="true"></span>
+              <b class="strong">Einbetten</b>
+              @if (e.status === 'queued' && e.window_start) {
+                <span class="end am-muted am-small">ab {{ e.window_start }} Uhr</span>
+              }
+            </div>
+            <span class="am-small">{{ e.project }} · {{ e.pending }} Knoten {{ embeddingText(e) }}</span>
+            <span class="am-quiet am-small">Suche nach Namen geht schon</span>
+          </div>
+          <hr class="am-rule" />
+        }
+        @if (!d.active.length && !d.embedding.length) {
+          <p class="am-muted am-small">Kein Agent hält gerade eine Aufgabe.</p>
+        }
+        <div class="today">
+          <span class="am-label">Heute</span>
+          <div class="figures">
+            <div class="figure"><span class="value">{{ d.today.tasks_done }}</span><span class="am-muted am-small">Aufgaben erledigt</span></div>
+            <div class="figure"><span class="value">{{ workedToday() }}<small> h</small></span><span class="am-muted am-small">gearbeitet</span></div>
+            <div class="figure"><span class="value">{{ d.today.new_entries }}</span><span class="am-muted am-small">neue Einträge</span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="projects">
+      <div class="am-row spread">
+        <span class="am-label">Projekte</span>
+        <span class="am-quiet am-small">mit Arbeit zuerst · {{ d.projects.length }} {{ d.projects.length === 1 ? 'Projekt' : 'Projekte' }}</span>
+      </div>
+      @if (busyProjects().length) {
+        <div class="cards">
+          @for (p of busyProjects(); track p.name) {
+            <a class="am-panel card" [routerLink]="['/projects', p.name]">
+              <div class="am-row">
+                <span class="am-alive" [class.on]="activeIn(p.name).length > 0" aria-hidden="true"></span>
+                <span class="name">{{ p.name }}</span>
+                @if (p.last_activity) {
+                  <span class="end am-quiet am-small">{{ p.last_activity | date: 'dd.MM. HH:mm' }}</span>
+                }
+              </div>
+              @if (waitingIn(p.name, 'questions') || waitingIn(p.name, 'failed') || p.uncondensed_sessions) {
+                <div class="am-row wrap">
+                  @if (waitingIn(p.name, 'questions'); as n) {
+                    <cng-badge status="critical">{{ n }} {{ n === 1 ? 'Rückfrage' : 'Rückfragen' }}</cng-badge>
+                  }
+                  @if (waitingIn(p.name, 'failed'); as n) {
+                    <cng-badge status="negative">{{ n }} gescheitert</cng-badge>
+                  }
+                  @if (p.uncondensed_sessions; as n) {
+                    <cng-badge status="info">{{ n }} zu verdichten</cng-badge>
+                  }
+                </div>
+              }
+              <p class="state">{{ p.state?.line ?? 'Kein Arbeitsstand.' }}</p>
+              @for (list of p.task_lists; track list.name) {
+                <div class="list">
+                  <div class="am-row spread am-small">
+                    <span>{{ list.title }}</span>
+                    <span class="am-muted">{{ list.counts.done }} von {{ total(list.counts) }} erledigt</span>
+                  </div>
+                  <cng-share-bar [parts]="progressParts(list.counts)" locale="de-DE" />
+                </div>
+              }
+              <div class="am-facts">
+                <span><b>{{ p.entries }}</b> {{ p.entries === 1 ? 'Eintrag' : 'Einträge' }}</span>
+                <span><b>{{ p.open_task_lists }}</b> {{ p.open_task_lists === 1 ? 'offene Liste' : 'offene Listen' }}</span>
+              </div>
+            </a>
+          }
+        </div>
+      }
+      @if (restingProjects().length) {
+        <section class="am-panel flush resting">
+          <table cngTable>
+            <thead>
+              <tr><th>Ruhend</th><th>Arbeitsstand</th><th class="num">Einträge</th><th>Zuletzt</th></tr>
+            </thead>
+            <tbody>
+              @for (p of restingProjects(); track p.name) {
+                <tr>
+                  <td><a cngLink [routerLink]="['/projects', p.name]">{{ p.name }}</a></td>
+                  <td [class.am-quiet]="!p.state">{{ p.state?.line ?? 'Kein Arbeitsstand' }}</td>
+                  <td class="num am-mono">{{ p.entries }}</td>
+                  <td class="am-muted">{{ p.last_activity ? (p.last_activity | date: 'dd.MM.yyyy') : '–' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </section>
+      }
+      @if (!d.projects.length) {
+        <p class="am-muted">Noch keine Projekte.</p>
+      }
+    </div>
+  }
+</section>

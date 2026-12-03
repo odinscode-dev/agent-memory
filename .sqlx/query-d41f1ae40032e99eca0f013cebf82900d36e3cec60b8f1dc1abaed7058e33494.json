@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into entry_versions\n             (entry_id, version, kind, summary, overview, body, tags, valid_until, extra,\n              code_refs, author, changed_at)\n         select id, version, kind, summary, overview, body, tags, valid_until, extra,\n                code_refs, author, updated_at\n         from entries where id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d41f1ae40032e99eca0f013cebf82900d36e3cec60b8f1dc1abaed7058e33494"
+}

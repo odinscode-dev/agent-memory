@@ -1,0 +1,45 @@
+@if (onLoginPage() || !auth.client()) {
+  <router-outlet />
+} @else {
+  <cng-shell [preferences]="preferences()" (preferencesChange)="preferences.set($event)" skipLabel="Zum Inhalt springen">
+    <cng-shell-header [menuLabels]="menuLabels">
+      <a cngShellBrand routerLink="/" class="brand">
+        <img src="favicon.svg" alt="" width="20" height="20" />
+        agent-memory
+      </a>
+      <div cngShellActions class="actions">
+        <label class="project-select">
+          <span class="visually-hidden">Projekt</span>
+          <select
+            cngSelect
+            aria-label="Projekt wählen"
+            (change)="selectProject($any($event.target).value)"
+          >
+            <option value="" disabled [selected]="!projects.current()">Projekt wählen</option>
+            @for (name of projects.names(); track name) {
+              <option [value]="name" [selected]="name === projects.current()">{{ name }}</option>
+            }
+          </select>
+        </label>
+      </div>
+      <cng-shell-user cngShellUser [name]="auth.client() ?? ''" role="Zugang" [menu]="userMenu" />
+    </cng-shell-header>
+    <cng-shell-nav
+      [groups]="groups()"
+      [footerGroups]="footerGroups"
+      railGroups="flat"
+      label="Hauptnavigation"
+      menuLabel="Menü"
+      footerLabel="Mehr"
+      closeLabel="Menü schließen"
+    />
+    <router-outlet />
+    <cng-shell-alerts [alerts]="waiting.alerts()" [checkedAt]="waiting.checkedAt()" [labels]="alertLabels" />
+  </cng-shell>
+}
+
+<ng-template #userMenu>
+  <cng-menu>
+    <button cngMenuItem type="button" (click)="signOut()">Abmelden</button>
+  </cng-menu>
+</ng-template>

@@ -1,0 +1,19 @@
+# Local development database only.
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: agent_memory
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: agent_memory
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_memory"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  db-data:

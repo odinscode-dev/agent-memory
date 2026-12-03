@@ -1,0 +1,140 @@
+h2 {
+  margin: 0 0 var(--cng-space-3);
+  font-size: var(--cng-fs-h3);
+  color: var(--cng-text-heading);
+}
+
+p {
+  margin: 0;
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-3);
+}
+
+.about {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: var(--cng-space-6);
+}
+
+.text {
+  white-space: pre-wrap;
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tasks > li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-2);
+  padding: var(--cng-space-4) var(--cng-space-5);
+  background: var(--cng-layer-1);
+  border: 1px solid var(--cng-border-subtle);
+  border-radius: var(--cng-radius-surface);
+  scroll-margin-block: var(--cng-space-10);
+}
+
+.tasks > li.waiting {
+  border-inline-start: 3px solid var(--cng-signal-warning);
+}
+
+.tasks > li:target {
+  outline: 2px solid var(--cng-focus);
+}
+
+.task-head {
+  display: flex;
+  align-items: center;
+  gap: var(--cng-space-3);
+}
+
+.ref {
+  font-family: var(--cng-font-mono);
+  color: var(--cng-text-secondary);
+}
+
+.title {
+  flex: 1;
+  font-weight: 600;
+}
+
+.meta {
+  font-size: var(--cng-fs-small);
+}
+
+.criteria {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-1);
+  margin: 0;
+  padding-inline-start: var(--cng-space-6);
+}
+
+.criteria li {
+  display: flex;
+  flex-direction: column;
+}
+
+.evidence {
+  font-size: var(--cng-fs-small);
+  color: var(--cng-text-secondary);
+}
+
+.question {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cng-space-3);
+  padding-block-start: var(--cng-space-2);
+}
+
+.question cng-form-field {
+  align-self: stretch;
+}
+
+.buttons {
+  display: flex;
+  gap: var(--cng-space-3);
+  margin-block-start: var(--cng-space-3);
+}
+
+.report {
+  margin: 0;
+  padding: var(--cng-space-5);
+  background: var(--cng-layer-1);
+  border: 1px solid var(--cng-border-subtle);
+  border-radius: var(--cng-radius-surface);
+  font-family: var(--cng-font-mono);
+  font-size: var(--cng-fs-small);
+  white-space: pre-wrap;
+}
+
+.log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cng-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--cng-fs-small);
+}
+
+.log li {
+  display: grid;
+  grid-template-columns: 6.5rem 9rem 1fr;
+  gap: var(--cng-space-3);
+}
+
+.log-text {
+  white-space: pre-wrap;
+}

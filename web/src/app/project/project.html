@@ -1,0 +1,292 @@
+<section class="am-page wide">
+  <div class="am-head">
+    <div class="titles">
+      <span class="am-label">Projekt</span>
+      <div class="am-row wrap loose">
+        <h1>{{ project() }}</h1>
+        @if (data(); as d) {
+          @if (agents()) {
+            <span class="am-row am-small"><span class="am-alive on pulse" aria-hidden="true"></span>{{ agents() === 1 ? '1 Agent arbeitet' : agents() + ' Agenten arbeiten' }}</span>
+          }
+          @if (d.waiting.length; as n) {
+            <cng-badge status="critical">{{ n }} {{ n === 1 ? 'Rückfrage' : 'Rückfragen' }}</cng-badge>
+          }
+          @if (d.failed.length; as n) {
+            <cng-badge status="negative">{{ n }} gescheitert</cng-badge>
+          }
+        }
+      </div>
+    </div>
+    <div class="actions">
+      <a cngButton="secondary" [routerLink]="['/projects', project(), 'briefing']"><cng-icon [icon]="icons.briefing" />Briefing ansehen</a>
+      <a cngButton="primary" [routerLink]="['/projects', project(), 'lists', 'new']"><cng-icon [icon]="icons.add" />Neue Liste</a>
+    </div>
+  </div>
+
+  @if (cockpit.isLoading() && !data()) {
+    <cng-spinner />
+  } @else if (cockpit.error() && !data()) {
+    <cng-alert status="negative">Das Projekt ließ sich nicht laden.</cng-alert>
+  } @else if (data(); as d) {
+    <div class="top" [class.alone]="waitingCount() === 0">
+      <section class="am-panel" aria-labelledby="state-heading">
+        <div class="am-panel-head">
+          <span class="heading" id="state-heading">Arbeitsstand</span>
+          @if (d.state; as entry) {
+            <span class="end am-muted am-small">
+              {{ entry.author }} · {{ entry.updated_at | date: 'dd.MM. HH:mm' }} · {{ stateExpires() }}
+              <a cngLink [routerLink]="['/projects', project(), 'entries', 'view']" [queryParams]="{ path: entry.path }">Frühere Stände</a>
+            </span>
+          }
+        </div>
+        @if (state(); as s) {
+          @if (s.goal) {
+            <div class="goal">
+              <span class="am-label">Ziel</span>
+              <p>{{ s.goal }}</p>
+            </div>
+          }
+          @if (s.structured && !showWholeState()) {
+            <div class="wells">
+              <div class="well">
+                <span class="am-label">Erledigt</span>
+                @for (line of s.done; track $index) {
+                  <span class="line"><cng-icon class="ok" [icon]="icons.check" />{{ line }}</span>
+                } @empty {
+                  <span class="am-quiet am-small">–</span>
+                }
+              </div>
+              <div class="well">
+                <span class="am-label">Nächste Schritte</span>
+                @for (line of s.next; track $index) {
+                  <span class="line"><b class="am-mono am-quiet">{{ $index + 1 }}</b>{{ line }}</span>
+                } @empty {
+                  <span class="am-quiet am-small">–</span>
+                }
+              </div>
+              <div class="well">
+                <span class="am-label">Offene Fragen</span>
+                @for (line of s.questions; track $index) {
+                  <span class="line"><cng-icon class="ask" [icon]="icons.help" />{{ line }}</span>
+                } @empty {
+                  <span class="am-quiet am-small">Keine.</span>
+                }
+              </div>
+            </div>
+            @if (s.files.length) {
+              <div class="am-row wrap">
+                <span class="am-label">Dateien in Arbeit</span>
+                @for (file of s.files; track file) {
+                  <cng-tag class="am-mono">{{ file }}</cng-tag>
+                }
+              </div>
+            }
+            @if (restHtml()) {
+              <div class="rest">
+                <span class="am-label">Weiteres</span>
+                <article class="markdown" [innerHTML]="restHtml()"></article>
+              </div>
+            }
+          } @else {
+            <article class="markdown" [innerHTML]="stateHtml()"></article>
+          }
+          @if (s.structured) {
+            <button cngButton="ghost" type="button" class="toggle" (click)="showWholeState.set(!showWholeState())">
+              {{ showWholeState() ? 'Gegliedert zeigen' : 'Ganzen Text zeigen' }}
+            </button>
+          }
+        } @else {
+          <p class="am-muted">Kein Arbeitsstand. Agenten schreiben ihn mit <code>set_state</code>.</p>
+        }
+      </section>
+
+      @if (results.latest(project())) {
+        <section class="am-panel" aria-label="Letztes Verdichten">
+          <am-condense-result [project]="project()" />
+        </section>
+      }
+      @if (waitingCount() > 0) {
+        <section class="am-panel flush wants" aria-labelledby="waiting-heading">
+          <div class="am-panel-head">
+            <span class="heading" id="waiting-heading">Wartet auf dich</span>
+            <cng-badge status="critical">{{ waitingCount() }}</cng-badge>
+          </div>
+          @for (q of d.waiting; track q.list + q.ref) {
+            <article class="wait">
+              <div class="am-row">
+                <cng-badge status="critical">Rückfrage</cng-badge>
+                <span class="am-mono am-muted">{{ q.ref }}</span>
+                <span class="end am-quiet am-small">{{ since(q.since) }}</span>
+              </div>
+              <p class="strong">{{ q.question }}</p>
+              <div class="am-row">
+                <a cngButton="primary" [routerLink]="['/projects', project(), 'lists', q.list]" [fragment]="q.ref">Antworten</a>
+                <span class="am-quiet am-small">{{ q.list_title }}</span>
+              </div>
+            </article>
+          }
+          @for (f of d.failed; track f.list + f.ref) {
+            <article class="wait">
+              <div class="am-row">
+                <cng-badge status="negative">Gescheitert</cng-badge>
+                <span class="am-mono am-muted">{{ f.ref }}</span>
+                <span class="end am-quiet am-small">{{ f.since | date: 'dd.MM. HH:mm' }}</span>
+              </div>
+              <p>{{ f.question || f.title }}</p>
+              <a cngLink class="am-small" [routerLink]="['/projects', project(), 'lists', f.list]" [fragment]="f.ref">Ansehen →</a>
+            </article>
+          }
+          @if (d.sessions.uncondensed; as n) {
+            <article class="wait">
+              <div class="am-row">
+                <cng-badge status="info">Verdichten</cng-badge>
+                <span class="end am-quiet am-small">{{ n }} {{ n === 1 ? 'Sitzung' : 'Sitzungen' }}</span>
+              </div>
+              <div class="am-row">
+                <p class="grow">Beendet, aber nicht verdichtet.</p>
+              </div>
+              <am-condense [project]="project()" (finished)="condensed()" />
+            </article>
+          }
+        </section>
+      }
+    </div>
+
+    <div class="figures">
+      <a class="am-panel figure" [routerLink]="['/projects', project(), 'entries']">
+        <div class="am-panel-head"><cng-icon class="am-muted" [icon]="icons.entries" /><span class="heading">Einträge</span><cng-icon class="end am-quiet" [icon]="icons.arrow" /></div>
+        <span class="value">{{ d.entries.total }}</span>
+        <span class="am-muted am-small">{{ kindLine() || 'Noch keine.' }}</span>
+        @if (d.entries.expiring; as n) {
+          <span class="warn am-small">{{ n }} {{ n === 1 ? 'läuft' : 'laufen' }} in 7 Tagen ab</span>
+        }
+      </a>
+      <a class="am-panel figure" [routerLink]="['/projects', project(), 'lists']">
+        <div class="am-panel-head"><cng-icon class="am-muted" [icon]="icons.tasks" /><span class="heading">Aufgaben</span><cng-icon class="end am-quiet" [icon]="icons.arrow" /></div>
+        <span class="value">{{ d.tasks.done }}<small> von {{ d.tasks.total }} erledigt</small></span>
+        @if (total(allCounts())) {
+          <cng-share-bar [parts]="progressParts(allCounts())" locale="de-DE" />
+        }
+        <span class="am-muted am-small">{{ d.tasks.open_lists }} {{ d.tasks.open_lists === 1 ? 'offene Liste' : 'offene Listen' }} · {{ d.tasks.closed_lists }} geschlossen</span>
+      </a>
+      <a class="am-panel figure" [routerLink]="['/projects', project(), 'skills']">
+        <div class="am-panel-head"><cng-icon class="am-muted" [icon]="icons.skills" /><span class="heading">Skills</span><cng-icon class="end am-quiet" [icon]="icons.arrow" /></div>
+        <span class="value">{{ d.skills.project + d.skills.global }}</span>
+        <span class="am-muted am-small">{{ d.skills.project }} des Projekts · {{ d.skills.global }} global</span>
+        @if (d.skills.latest; as latest) {
+          <span class="am-quiet am-small">zuletzt <span class="am-mono">{{ latest.name }}</span> Version {{ latest.version }}</span>
+        }
+      </a>
+      <a class="am-panel figure" [routerLink]="['/projects', project(), 'sessions']">
+        <div class="am-panel-head"><cng-icon class="am-muted" [icon]="icons.sessions" /><span class="heading">Sitzungen</span><cng-icon class="end am-quiet" [icon]="icons.arrow" /></div>
+        <span class="value">{{ d.sessions.total }}</span>
+        <span class="am-row am-small"><span class="am-alive" [class.on]="d.sessions.running > 0" aria-hidden="true"></span>{{ d.sessions.running }} {{ d.sessions.running === 1 ? 'läuft' : 'laufen' }} gerade</span>
+        @if (d.sessions.uncondensed; as n) {
+          <span class="info am-small">{{ n }} nicht verdichtet</span>
+        }
+      </a>
+      <a class="am-panel figure" [routerLink]="['/projects', project(), 'code']">
+        <div class="am-panel-head"><cng-icon class="am-muted" [icon]="icons.graph" /><span class="heading">Code-Graph</span><cng-icon class="end am-quiet" [icon]="icons.arrow" /></div>
+        @if (d.graph; as g) {
+          <span class="value">{{ g.node_count }}<small> Knoten</small></span>
+          <span class="am-small" [class.ok]="g.status === 'ready'" [class.bad]="g.status === 'failed'">
+            {{ g.status === 'ready' ? 'bereit' : g.status === 'failed' ? 'fehlgeschlagen' : g.status === 'indexing' ? 'wird eingelesen' : 'wartet auf das Nachtfenster' }}
+            @if (g.pending) { · {{ g.pending }} ohne Einbettung }
+          </span>
+          <span class="am-quiet am-small">Commit <span class="am-mono">{{ g.commit.slice(0, 7) }}</span> · {{ g.uploaded_at | date: 'dd.MM. HH:mm' }}</span>
+        } @else {
+          <span class="value am-quiet">–</span>
+          <span class="am-muted am-small">Kein Graph hochgeladen.</span>
+        }
+      </a>
+    </div>
+
+    <div class="bottom">
+      <section class="am-panel" aria-labelledby="lists-heading">
+        <div class="am-panel-head">
+          <span class="heading" id="lists-heading">Offene Aufgabenlisten</span>
+          <span class="end"><a cngLink class="am-small" [routerLink]="['/projects', project(), 'lists']">Alle Listen →</a></span>
+        </div>
+        @for (list of d.task_lists; track list.name; let last = $last) {
+          <div class="list">
+            <div class="am-row spread">
+              <a cngLink class="strong" [routerLink]="['/projects', project(), 'lists', list.name]">{{ list.title }}</a>
+              <span class="am-muted am-small">{{ list.counts.done }} von {{ total(list.counts) }} erledigt · {{ hours(list.worked_seconds) }} gearbeitet</span>
+            </div>
+            <cng-share-bar [parts]="progressParts(list.counts)" locale="de-DE" />
+            @for (a of activeIn(list.name); track a.ref) {
+              <div class="am-row am-small">
+                <span class="am-alive on pulse" aria-hidden="true"></span>
+                <span>{{ a.client ?? a.session }} arbeitet an <span class="am-mono">{{ a.ref }}</span> {{ a.title }}</span>
+                <span class="end am-quiet">{{ since(a.started_at) }}</span>
+              </div>
+            } @empty {
+              <div class="am-row am-small">
+                <span class="am-alive" aria-hidden="true"></span>
+                <span class="am-muted">
+                  Niemand arbeitet daran.
+                  @if (list.next; as next) { Als Nächstes: <span class="am-mono">{{ next.ref }}</span> {{ next.title }} }
+                </span>
+                <span class="end am-quiet">Autopilot {{ list.autopilot ? 'an' : 'aus' }}</span>
+              </div>
+            }
+          </div>
+          @if (!last) {
+            <hr class="am-rule" />
+          }
+        } @empty {
+          <p class="am-muted">Keine offene Liste.</p>
+        }
+      </section>
+
+      <section class="am-panel" aria-labelledby="recent-heading">
+        <div class="am-panel-head">
+          <span class="heading" id="recent-heading">Zuletzt im Gedächtnis</span>
+          <span class="end"><a cngLink class="am-small" [routerLink]="['/projects', project(), 'entries']">Alle Einträge →</a></span>
+        </div>
+        <ol class="recent">
+          @for (e of d.recent; track e.path) {
+            <li>
+              <span class="marker" [class.fresh]="e.version > 1" aria-hidden="true"></span>
+              <div class="entry">
+                <span class="am-row am-small">
+                  <span class="am-mono am-muted">{{ e.updated_at | date: 'dd.MM. HH:mm' }}</span>
+                  <cng-tag>{{ kindLabel[e.kind] }}</cng-tag>
+                  <span class="am-quiet">{{ e.version > 1 ? 'Version ' + e.version : 'neu' }} · {{ e.author }}</span>
+                </span>
+                <a cngLink class="strong" [routerLink]="['/projects', project(), 'entries', 'view']" [queryParams]="{ path: e.path }">{{ e.summary }}</a>
+              </div>
+            </li>
+          } @empty {
+            <li class="am-muted">Noch nichts gespeichert.</li>
+          }
+        </ol>
+      </section>
+    </div>
+
+    <section class="am-panel danger" aria-labelledby="delete-heading">
+      <div class="am-panel-head"><span class="heading" id="delete-heading">Projekt löschen</span></div>
+      @if (confirmDelete()) {
+        <p>
+          Löscht <b>{{ project() }}</b> mit allen Einträgen und ihren Versionen, Aufgabenlisten, Sitzungen,
+          Skills des Projekts und dem Code-Graphen. Das lässt sich nicht rückgängig machen.
+        </p>
+        <form class="am-row wrap" (ngSubmit)="deleteProject()">
+          <cng-form-field class="grow" label="Zur Bestätigung den Projektnamen eingeben">
+            <input cngInput name="confirm" autocomplete="off" [ngModel]="deleteName()" (ngModelChange)="deleteName.set($event)" />
+          </cng-form-field>
+          <button cngButton="negative" type="submit" [disabled]="deleteName() !== project() || deleting()">Endgültig löschen</button>
+          <button cngButton="ghost" type="button" (click)="confirmDelete.set(false)">Abbrechen</button>
+        </form>
+        @if (deleteError(); as e) {
+          <cng-alert status="negative">{{ e }}</cng-alert>
+        }
+      } @else {
+        <div class="am-row">
+          <p class="grow am-muted">Für Test- oder versehentlich angelegte Projekte.</p>
+          <button cngButton type="button" (click)="confirmDelete.set(true)">Projekt löschen …</button>
+        </div>
+      }
+    </section>
+  }
+</section>

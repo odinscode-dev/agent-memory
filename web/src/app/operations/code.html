@@ -1,0 +1,185 @@
+<section class="am-page wide">
+  <div class="am-head">
+    <div class="titles">
+      <span class="am-label">{{ project() }}</span>
+      <div class="am-row wrap">
+        <h1>Code-Graph</h1>
+        @if (status.value(); as g) {
+          <cng-badge [status]="g.status === 'ready' ? 'positive' : g.status === 'failed' ? 'negative' : 'info'">
+            {{ g.status === 'ready' ? 'bereit' : g.status === 'failed' ? 'fehlgeschlagen' : g.status === 'indexing' ? 'wird eingelesen' : 'wartet auf das Nachtfenster' }}
+          </cng-badge>
+        }
+      </div>
+      @if (status.value(); as g) {
+        <span class="am-muted am-small">
+          {{ g.node_count }} Knoten · {{ g.edge_count }} Kanten · Commit <span class="am-mono">{{ g.commit.slice(0, 7) }}</span>
+          · hochgeladen {{ g.uploaded_at | date: 'dd.MM. HH:mm' }} von {{ g.uploaded_by }}
+          @if (g.indexed_at) { · eingebettet {{ g.indexed_at | date: 'dd.MM. HH:mm' }} }
+          @if (g.pending > 0) { · {{ g.pending }} ohne Einbettung, die Suche nach Namen geht schon }
+        </span>
+      }
+    </div>
+  </div>
+
+  @if (status.isLoading() && status.value() === undefined) {
+    <cng-spinner />
+  } @else if (status.error()) {
+    <cng-alert status="negative">Der Stand des Graphen ließ sich nicht laden.</cng-alert>
+  } @else if (!status.value()) {
+    <cng-empty heading="Noch kein Code-Graph">
+      Im Repo von {{ project() }} <code>agent-memory graph push</code> ausführen. Der Befehl baut den Graphen mit Graphify
+      aus dem Quelltext, ohne Sprachmodell, und lädt ihn hoch. Ist Graphify nicht installiert:
+      <code>uv tool install graphifyy</code>.
+    </cng-empty>
+  } @else {
+    @if (status.value()?.error; as error) {
+      <cng-alert status="negative">{{ error }}</cng-alert>
+    }
+    <div class="toolbar am-panel">
+      <form class="search" (ngSubmit)="search()">
+        <input cngInput type="search" name="query" aria-label="Im Code suchen" placeholder="Im Code suchen, nach Bedeutung und Namen"
+          [ngModel]="text()" (ngModelChange)="text.set($event)" />
+        <button cngButton="secondary" type="submit" [disabled]="!text().trim()"><cng-icon [icon]="icons.search" />Suchen</button>
+        @if (query()) {
+          <button cngButton="ghost" type="button" (click)="clearSearch()">Zurücksetzen</button>
+        }
+      </form>
+      <div cngSegments aria-label="Hervorheben">
+        <label cngSegment><input type="radio" name="focus" [checked]="focus() === 'neighbors'" (change)="focus.set('neighbors')" />Nachbarn</label>
+        <label cngSegment><input type="radio" name="focus" [checked]="focus() === 'two'" (change)="focus.set('two')" />2 Stufen</label>
+        <label cngSegment><input type="radio" name="focus" [checked]="focus() === 'impact'" (change)="focus.set('impact')" />Auswirkung</label>
+      </div>
+      <label class="am-check am-small">
+        <input type="checkbox" [checked]="symbols()" (change)="toggleSymbols($any($event.target).checked)" />
+        Symbole zeigen
+      </label>
+      <span class="end tools">
+        <button cngButton="ghost" iconOnly type="button" aria-label="Vergrößern" (click)="zoom(1.25)"><cng-icon [icon]="icons.zoomIn" /></button>
+        <button cngButton="ghost" iconOnly type="button" aria-label="Verkleinern" (click)="zoom(0.8)"><cng-icon [icon]="icons.zoomOut" /></button>
+        <button cngButton="ghost" iconOnly type="button" aria-label="Einpassen" (click)="fit()"><cng-icon [icon]="icons.fit" /></button>
+      </span>
+    </div>
+
+    <div class="stage">
+      <section class="am-panel flush canvas" aria-label="Graph">
+        @if (map.isLoading() && !drawn()) {
+          <cng-spinner />
+        } @else if (map.error()) {
+          <cng-alert status="negative">Der Graph ließ sich nicht laden.</cng-alert>
+        } @else if (drawn(); as d) {
+          <cng-graph-chart
+            #chart
+            [label]="'Code-Graph von ' + project()"
+            height="40rem"
+            [nodes]="nodes()"
+            [links]="links()"
+            [categories]="categories()"
+            [(hiddenCategories)]="hiddenKinds"
+            [selected]="selected()"
+            (selectedChange)="selected.set($event)"
+            [highlight]="highlight()"
+            [depth]="depth()"
+            (settled)="settled.set(true)"
+            nodeTitle="Knoten"
+            categoryTitle="Art"
+            connectionsTitle="Verbindungen"
+            unsupportedText="Der Graph braucht WebGL, das dieser Browser nicht anbietet."
+          />
+          <div class="footer am-small am-muted">
+            <span class="am-row"><span class="am-alive" [class.on]="settled()" aria-hidden="true"></span>{{ settled() ? 'Layout ruht' : 'Layout läuft' }}</span>
+            <span>{{ d.nodes.length }} von {{ d.matching }} Knoten gezeichnet{{ d.truncated ? ', die am besten verbundenen' : '' }}</span>
+            <span class="kinds">
+              @for (c of categories(); track c.name) {
+                <span>{{ c.name }} <b class="am-mono">{{ kindCounts().get(kindOf(c.name)) }}</b></span>
+              }
+            </span>
+          </div>
+        }
+      </section>
+
+      <aside class="side">
+        @if (query()) {
+          <section class="am-panel" aria-labelledby="hits-heading">
+            <div class="am-panel-head">
+              <span class="heading" id="hits-heading">Treffer</span>
+              <span class="end am-muted am-small">{{ hits.value()?.length ?? 0 }} nach Bedeutung und Namen</span>
+            </div>
+            @if (hits.isLoading()) {
+              <cng-spinner />
+            } @else if (hits.error()) {
+              <cng-alert status="negative">Die Suche ging schief.</cng-alert>
+            } @else {
+              <ul class="items">
+                @for (hit of hits.value() ?? []; track hit.node.id) {
+                  <li>
+                    <button type="button" class="item" [class.current]="hit.node.id === selected()" (click)="pick(hit.node.id)">
+                      <span class="am-row"><b class="name">{{ hit.node.qualified }}</b><span class="end am-mono am-quiet">{{ hit.score.toFixed(4) }}</span></span>
+                      <span class="am-quiet am-small">{{ where(hit.node) }}</span>
+                    </button>
+                  </li>
+                } @empty {
+                  <li class="am-muted am-small">Nichts gefunden.</li>
+                }
+              </ul>
+            }
+          </section>
+        }
+
+        <section class="am-panel" aria-labelledby="selected-heading">
+          <div class="am-panel-head"><span class="heading" id="selected-heading">Ausgewählt</span></div>
+          @if (!selected()) {
+            <p class="am-muted am-small">Einen Knoten im Graphen oder in den Treffern anklicken.</p>
+          } @else if (neighbors.isLoading() && !node()) {
+            <cng-spinner />
+          } @else if (node(); as n) {
+            <div class="picked">
+              <span class="am-row"><b class="title">{{ n.qualified }}</b><cng-tag>{{ kindName(n.kind) }}</cng-tag></span>
+              <span class="am-quiet am-small am-mono">{{ where(n) }}</span>
+            </div>
+            <div class="counts">
+              <div><span class="value">{{ (neighbors.value()?.neighbors?.length ?? 0) + (neighbors.value()?.omitted ?? 0) }}</span><span class="am-muted am-small">Nachbarn</span></div>
+              <div><span class="value">{{ usedBy().length }}</span><span class="am-muted am-small">Nutzer</span></div>
+              <div><span class="value">{{ impact.value() ? impact.value()!.dependents.length + impact.value()!.omitted : '–' }}</span><span class="am-muted am-small">betroffen</span></div>
+            </div>
+            <div class="group">
+              <span class="am-label">Benutzt · {{ uses().length }}</span>
+              @for (u of uses().slice(0, listed); track u.node.id + u.relation) {
+                <button type="button" class="link-row" (click)="pick(u.node.id)">
+                  <span>{{ u.node.qualified }}</span><span class="am-quiet am-small">{{ short(u.node.source_file) }}</span>
+                </button>
+              }
+              @if (uses().length > listed) { <span class="am-quiet am-small">{{ uses().length - listed }} weitere</span> }
+            </div>
+            <div class="group">
+              <span class="am-label">Wird benutzt von · {{ usedBy().length }}</span>
+              @for (u of usedBy().slice(0, listed); track u.node.id + u.relation) {
+                <button type="button" class="link-row" (click)="pick(u.node.id)">
+                  <span>{{ u.node.qualified }}</span><span class="am-quiet am-small">{{ short(u.node.source_file) }}</span>
+                </button>
+              }
+              @if (usedBy().length > listed) { <span class="am-quiet am-small">{{ usedBy().length - listed }} weitere</span> }
+            </div>
+            @if (file.value(); as f) {
+              <div class="group">
+                <span class="am-label">Einträge zu dieser Datei · {{ f.entries.length }}</span>
+                @for (e of f.entries; track e.path) {
+                  <span class="am-row am-small">
+                    <cng-tag>{{ entryKind[e.kind] }}</cng-tag>
+                    <a cngLink [routerLink]="['/projects', project(), 'entries', 'view']" [queryParams]="{ path: e.path }">{{ e.summary }}</a>
+                  </span>
+                } @empty {
+                  <span class="am-quiet am-small">Keine.</span>
+                }
+              </div>
+            }
+            <button cngButton="secondary" type="button" (click)="focus.set(focus() === 'impact' ? 'neighbors' : 'impact')">
+              {{ focus() === 'impact' ? 'Nachbarn zeigen' : 'Auswirkung zeigen' }}
+            </button>
+          } @else if (neighbors.error()) {
+            <cng-alert status="negative">Zu diesem Knoten ließ sich nichts laden.</cng-alert>
+          }
+        </section>
+      </aside>
+    </div>
+  }
+</section>

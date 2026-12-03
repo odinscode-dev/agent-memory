@@ -1,0 +1,28 @@
+<section class="am-page">
+  <div class="am-title-row">
+    <h1>Was sieht der Agent?</h1>
+    <div class="actions">
+      <button cngButton type="button" (click)="briefing.reload()">Neu laden</button>
+      <button cngButton type="button" [disabled]="!briefing.value()" (click)="copy()">{{ copied() ? 'Kopiert' : 'Kopieren' }}</button>
+    </div>
+  </div>
+  <p class="am-muted">
+    Das Briefing, das ein Agent in <strong>{{ project() }}</strong> beim Sitzungsstart bekommt, genau wie
+    <code>GET /context/{{ project() }}</code> es liefert.
+    @if (briefing.value()) { {{ characters() }} Zeichen. }
+  </p>
+  @if (briefing.isLoading() && briefing.value() === undefined) {
+    <cng-spinner />
+  } @else if (briefing.error()) {
+    <cng-alert status="negative">Das Briefing ließ sich nicht laden.</cng-alert>
+  } @else {
+    <cng-tabs label="Darstellung" [(selected)]="view">
+      <cng-tab value="rendered" label="Gerendert">
+        <article class="markdown" [innerHTML]="html()"></article>
+      </cng-tab>
+      <cng-tab value="raw" label="Rohtext">
+        <pre class="raw">{{ briefing.value() }}</pre>
+      </cng-tab>
+    </cng-tabs>
+  }
+</section>

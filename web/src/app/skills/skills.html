@@ -1,0 +1,32 @@
+<section class="am-page">
+  <h1>Skills</h1>
+  <p class="am-muted">Die Skills, die ein Agent in <strong>{{ project() }}</strong> beim Sitzungsstart bekommt: die eigenen des Projekts und die globalen.</p>
+  @if (skills.isLoading() && !skills.value()) {
+    <cng-spinner />
+  } @else if (skills.error()) {
+    <cng-alert status="negative">Die Skills ließen sich nicht laden.</cng-alert>
+  } @else {
+    @if ((skills.value() ?? []).length) {
+      <table cngTable>
+        <thead>
+          <tr><th>Skill</th><th>Gilt für</th><th cngNum>Version</th><th>Geändert</th></tr>
+        </thead>
+        <tbody>
+          @for (skill of skills.value() ?? []; track (skill.project ?? '') + '/' + skill.name) {
+            <tr>
+              <td>
+                <a cngLink [routerLink]="['/projects', project(), 'skills', 'view']" [queryParams]="{ name: skill.name, scope: skill.project ? 'project' : 'global' }">{{ skill.name }}</a>
+                <div class="am-muted">{{ skill.description }}</div>
+              </td>
+              <td>{{ skill.project ?? 'global' }}</td>
+              <td cngNum>{{ skill.version }}</td>
+              <td>{{ skill.updated_at | date: 'dd.MM.yyyy HH:mm' }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    } @else {
+      <cng-empty heading="Keine Skills">Agenten legen Skills mit <code>save_skill</code> an; sie gelten für dieses Projekt oder global.</cng-empty>
+    }
+  }
+</section>
