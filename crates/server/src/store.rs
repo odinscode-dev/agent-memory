@@ -182,7 +182,7 @@ pub(crate) fn supersedes_cycle_error(from: &str, to: &str) -> StoreError {
 const MAX_SESSION_ID_LEN: usize = 128;
 
 /// Session ids end up in URL paths, so only plain characters are accepted.
-fn validate_session_id(id: &str) -> Result<(), StoreError> {
+pub(crate) fn validate_session_id(id: &str) -> Result<(), StoreError> {
     let valid = !id.is_empty()
         && id.len() <= MAX_SESSION_ID_LEN
         && id
@@ -1061,6 +1061,24 @@ impl Store {
         let updated = sqlx::query!(
             "update sessions set discarded_at = coalesce(discarded_at, now())
              where tenant_id = $2 and id = $1",
+            id,
+            self.tenant()?
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!("session `{id}`")));
+        }
+        Ok(())
+    }
+
+    /// Takes a discarded session back: it is offered for condensing and counted as open again
+    /// as long as it has parts not condensed yet.
+    pub async fn restore_session(&self, id: &str) -> Result<(), StoreError> {
+        validate_session_id(id)?;
+        let updated = sqlx::query!(
+            "update sessions set discarded_at = null where tenant_id = $2 and id = $1",
             id,
             self.tenant()?
         )

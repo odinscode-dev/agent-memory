@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update sessions set discarded_at = null where tenant_id = $2 and id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "90a43f3ca92eb0dba5229a79db555de7761cfee9cf40f5de38495ab7b6ccb489"
+}

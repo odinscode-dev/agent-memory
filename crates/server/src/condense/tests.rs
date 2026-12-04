@@ -1,4 +1,5 @@
 use agent_memory_core::condense::{CondenseReport, CondenseStatus, NewCondenseRequest};
+use agent_memory_core::{SessionEvent, SessionEventKind};
 use sqlx::PgPool;
 
 use crate::embed::Embedder;
@@ -8,7 +9,85 @@ use crate::store::{Store, StoreError};
 fn for_project(project: &str) -> NewCondenseRequest {
     NewCondenseRequest {
         project: Some(project.into()),
+        session: None,
     }
+}
+
+fn for_session(project: Option<&str>, session: &str) -> NewCondenseRequest {
+    NewCondenseRequest {
+        project: project.map(Into::into),
+        session: Some(session.into()),
+    }
+}
+
+async fn record_session(store: &Store, id: &str, project: &str) {
+    store
+        .record_session(
+            "laptop",
+            &SessionEvent {
+                session_id: id.into(),
+                project: project.into(),
+                agent: "claude".into(),
+                event: SessionEventKind::Start,
+                transcript_path: None,
+                transcript_bytes: None,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_request_for_one_session_takes_its_project(pool: PgPool) {
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
+    record_session(&store, "s-1", "app").await;
+
+    let created = store
+        .create_condense_request("web", &for_session(None, "s-1"))
+        .await
+        .unwrap();
+    assert_eq!(created.project.as_deref(), Some("app"));
+    assert_eq!(created.session.as_deref(), Some("s-1"));
+    let read = store.condense_request(created.id).await.unwrap();
+    assert_eq!(read.session.as_deref(), Some("s-1"));
+
+    let same = store
+        .create_condense_request("web", &for_session(Some("app"), "s-1"))
+        .await
+        .unwrap();
+    assert_eq!(same.project.as_deref(), Some("app"));
+    let wrong_project = store
+        .create_condense_request("web", &for_session(Some("other"), "s-1"))
+        .await;
+    assert!(
+        matches!(wrong_project, Err(StoreError::Invalid(_))),
+        "{wrong_project:?}"
+    );
+    let missing = store
+        .create_condense_request("web", &for_session(None, "s-2"))
+        .await;
+    assert!(
+        matches!(missing, Err(StoreError::NotFound(_))),
+        "{missing:?}"
+    );
+
+    let other = store.in_tenant(store.create_tenant("other").await.unwrap());
+    let foreign = other
+        .create_condense_request("web", &for_session(None, "s-1"))
+        .await;
+    assert!(
+        matches!(foreign, Err(StoreError::NotFound(_))),
+        "{foreign:?}"
+    );
+    assert_eq!(
+        store
+            .create_condense_request("web", &for_project("app"))
+            .await
+            .unwrap()
+            .session,
+        None
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

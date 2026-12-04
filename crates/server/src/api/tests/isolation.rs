@@ -359,6 +359,12 @@ fn cases(alpha: &AlphaIds) -> Vec<Case> {
             format!("/sessions/{session}-x/discard"),
             Foreign,
         ),
+        case(
+            "POST",
+            "/sessions/{id}/restore",
+            format!("/sessions/{session}-x/restore"),
+            Foreign,
+        ),
         with(
             case("PUT", "/graphs/{project}", "/graphs/app", Own),
             json!({"built_at_commit": BETA, "nodes": [

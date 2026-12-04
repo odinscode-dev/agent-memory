@@ -19,7 +19,7 @@ use agent_memory_core::skills::{SaveSkill, SavedSkill, Skill, SkillSummary};
 use agent_memory_core::tasks::{CreateTaskList, StopCheck, Task, TaskListDetail, TaskListSummary};
 use agent_memory_core::{
     Entry, EntrySummary, ErrorBody, Kind, Overview, PendingSession, RelationKind, RelationRequest,
-    RememberRequest, SearchHit, SessionEvent, SessionEventKind, StateRequest,
+    RememberRequest, SearchHit, SessionEvent, SessionEventKind, SessionInfo, StateRequest,
 };
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
@@ -158,6 +158,10 @@ enum Command {
         /// whose transcript is on another machine.
         #[arg(long, requires = "session", conflicts_with = "dry_run")]
         discard: bool,
+        /// Take back the discarding of the session given with --session, so that it counts as
+        /// open again.
+        #[arg(long, requires = "session", conflicts_with_all = ["dry_run", "discard"])]
+        restore: bool,
     },
     /// Carry out an `agent-memory://` link from the web interface; the desktop calls this.
     Open { link: String },
@@ -1044,6 +1048,7 @@ async fn run(cli: &Cli) -> anyhow::Result<()> {
             claude,
             request,
             discard,
+            restore,
         } => {
             let model = condense::Model {
                 program: claude.clone(),
@@ -1081,6 +1086,31 @@ async fn run(cli: &Cli) -> anyhow::Result<()> {
                     "Session {} set aside; it no longer counts as open.",
                     target.id
                 );
+            } else if *restore {
+                let project = current_project(project.clone())?;
+                let prefix = session.as_deref().unwrap_or_default();
+                let sessions: Vec<SessionInfo> = api
+                    .json(api.request(
+                        Method::GET,
+                        &format!("/session-history/{}", path_segment(&project)),
+                    ))
+                    .await?;
+                let matching: Vec<&SessionInfo> = sessions
+                    .iter()
+                    .filter(|s| s.discarded_at.is_some() && s.id.starts_with(prefix))
+                    .collect();
+                let [target] = matching.as_slice() else {
+                    bail!(
+                        "{} discarded sessions of {project} start with `{prefix}`; give one exactly",
+                        matching.len()
+                    );
+                };
+                api.send(api.request(
+                    Method::POST,
+                    &format!("/sessions/{}/restore", path_segment(&target.id)),
+                ))
+                .await?;
+                println!("Session {} restored; it counts as open again.", target.id);
             } else {
                 let project = current_project(project.clone())?;
                 let mut tally = Tally::default();
@@ -1161,7 +1191,12 @@ async fn run_request(api: &Api, id: uuid::Uuid, model: &condense::Model) -> anyh
             }
         })
     };
-    let outcome = condense_requested(api, request.project.as_deref(), model, &mut tally).await;
+    let outcome = match (&request.project, &request.session) {
+        (Some(project), Some(session)) => {
+            run_condense(api, project, Some(session), false, model, &mut tally).await
+        }
+        _ => condense_requested(api, request.project.as_deref(), model, &mut tally).await,
+    };
     alive.abort();
     let report = match &outcome {
         Ok(()) => CondenseReport::Done {

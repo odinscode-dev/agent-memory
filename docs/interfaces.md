@@ -21,6 +21,7 @@ Use a bearer credential with the API. The web interface uses a session cookie. C
 | `GET /sessions?project=` | List sessions with potentially unprocessed content. |
 | `POST /sessions/{id}/condensed` | Record processed `bytes` and total `transcript_bytes`. Only the owning client may update the offset. |
 | `POST /sessions/{id}/discard` | Discard a session from pending condensation. |
+| `POST /sessions/{id}/restore` | Take a discarded session back; it is pending again while it has parts not condensed. |
 
 ### Code graphs
 
@@ -65,7 +66,7 @@ Use a bearer credential with the API. The web interface uses a session cookie. C
 | `GET /projects` | List projects with current entry counts, open lists and last activity. |
 | `GET /overview` | Get project state, open lists, pending sessions, questions, failed tasks and active tasks. |
 | `GET /cockpit/{project}` | Read a project dashboard with state, pending items, counts by kind, upcoming expiry, task times by list, skills, sessions, graph status and recent entries. |
-| `POST /condense/requests` | Request condensation for one `project` or omit it for all projects with pending sessions. An unclaimed request expires after ten minutes. |
+| `POST /condense/requests` | Request condensation for one `project` or omit it for all projects with pending sessions. With `session` only that session is condensed; its project is taken from the session. An unclaimed request expires after ten minutes. |
 | `GET /condense/requests?project=` / `GET /condense/requests/{id}` | List recent requests (a project filter also includes requests for all projects) or read one request, its status, sessions, entries and errors. |
 | `POST /condense/requests/{id}/status` | Claim a waiting request with `running`, send `alive` heartbeats, or complete with `done` and `sessions`, `entries`, `note`, or `failed` and `error`. After the claim only the claimant can update it. A 30-minute silence marks it failed. |
 | `GET /catalog/{project}?kind=&status=` | Browse entries by kind and status. Status accepts `current` (default), `superseded`, `expired` or `all`. |

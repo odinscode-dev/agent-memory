@@ -58,7 +58,7 @@ export class CondenseResults {
         <span class="text">
           @if (r.status === 'done') {
             {{ r.sessions }} {{ r.sessions === 1 ? 'Sitzung' : 'Sitzungen' }} verdichtet, {{ r.entries }}
-            {{ r.entries === 1 ? 'Eintrag' : 'Einträge' }} gespeichert{{ r.project ? '' : ' (alle Projekte)' }}.
+            {{ r.entries === 1 ? 'Eintrag' : 'Einträge' }} gespeichert{{ r.session ? ' (Sitzung ' + r.session.slice(0, 8) + ')' : r.project ? '' : ' (alle Projekte)' }}.
             @if (r.note) {
               <span class="note">{{ r.note }}</span>
             }

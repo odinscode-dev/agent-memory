@@ -1,5 +1,15 @@
 # Release history and open work
 
+## 0.3.0
+
+Safer handling of sessions:
+
+- Discarding a session on the sessions page asks for confirmation first.
+- Each open session has its own condense button; condense requests take an optional `session`.
+- Discarded sessions can be restored (`POST /sessions/{id}/restore`, "Zurückholen" on the sessions page, `agent-memory condense --session <id> --restore`); they count as open again.
+
+Upgrading runs migration `0019_condense_request_session` at startup.
+
 ## 0.2.0
 
 Several users on one server:

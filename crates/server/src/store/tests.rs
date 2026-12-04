@@ -694,6 +694,52 @@ async fn a_discarded_session_is_no_longer_open(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_restored_session_is_open_again(pool: PgPool) {
+    let store = store(pool);
+    store
+        .record_session("test", &session_event("back", SessionEventKind::Start))
+        .await
+        .unwrap();
+    store
+        .record_session("test", &session_event("back", SessionEventKind::End))
+        .await
+        .unwrap();
+    store.discard_session("back").await.unwrap();
+    assert!(store.pending_sessions("app").await.unwrap().is_empty());
+
+    store.restore_session("back").await.unwrap();
+    assert_eq!(store.pending_sessions("app").await.unwrap().len(), 1);
+    let history = store.session_history("app").await.unwrap();
+    assert!(history[0].discarded_at.is_none());
+    assert!(history[0].needs_condensing);
+    assert!(
+        store
+            .context("app")
+            .await
+            .unwrap()
+            .contains("1 earlier session(s)")
+    );
+    // Restoring a session that was not discarded changes nothing.
+    store.restore_session("back").await.unwrap();
+    assert!(matches!(
+        store.restore_session("missing").await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    let other = store.in_tenant(store.create_tenant("other").await.unwrap());
+    store.discard_session("back").await.unwrap();
+    assert!(matches!(
+        other.restore_session("back").await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(
+        store.session_history("app").await.unwrap()[0]
+            .discarded_at
+            .is_some()
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn text_with_nul_is_refused_with_a_reason(pool: PgPool) {
     let store = store(pool);
     let error = store

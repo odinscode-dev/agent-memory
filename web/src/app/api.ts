@@ -442,6 +442,8 @@ export interface CondenseRequest {
   readonly id: string;
   /** Null: every project with sessions to condense. */
   readonly project: string | null;
+  /** Null: every session of the project with new parts. */
+  readonly session: string | null;
   readonly status: CondenseStatus;
   readonly requested_by: string;
   readonly requested_at: string;
@@ -476,8 +478,8 @@ export class Api {
     return firstValueFrom(this.http.get<Cockpit>(`/cockpit/${encodeURIComponent(project)}`));
   }
 
-  requestCondense(project: string | null): Promise<CondenseRequest> {
-    return firstValueFrom(this.http.post<CondenseRequest>('/condense/requests', { project }));
+  requestCondense(project: string | null, session: string | null = null): Promise<CondenseRequest> {
+    return firstValueFrom(this.http.post<CondenseRequest>('/condense/requests', { project, session }));
   }
 
   condenseRequest(id: string): Promise<CondenseRequest> {
@@ -585,6 +587,10 @@ export class Api {
 
   discardSession(id: string): Promise<void> {
     return firstValueFrom(this.http.post<void>(`/sessions/${encodeURIComponent(id)}/discard`, null));
+  }
+
+  restoreSession(id: string): Promise<void> {
+    return firstValueFrom(this.http.post<void>(`/sessions/${encodeURIComponent(id)}/restore`, null));
   }
 
   sessions(project: string): Promise<SessionInfo[]> {

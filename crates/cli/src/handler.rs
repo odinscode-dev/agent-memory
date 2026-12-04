@@ -162,6 +162,7 @@ mod tests {
         let mut request = CondenseRequest {
             id: Uuid::parse_str(ID).unwrap(),
             project: None,
+            session: None,
             status: CondenseStatus::Waiting,
             requested_by: "web".into(),
             requested_at: chrono::Utc::now(),

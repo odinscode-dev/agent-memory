@@ -84,6 +84,7 @@ pub fn app(store: Store, allowed_hosts: Vec<String>, web_dir: Option<&std::path:
         .route("/sessions", post(session).get(pending_sessions))
         .route("/sessions/{id}/condensed", post(mark_condensed))
         .route("/sessions/{id}/discard", post(discard_session))
+        .route("/sessions/{id}/restore", post(restore_session))
         .route(
             "/sessions/{id}/claim",
             post(claim_session).delete(release_session),
@@ -382,6 +383,14 @@ async fn discard_session(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     store.discard_session(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_session(
+    Scoped(store): Scoped,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    store.restore_session(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

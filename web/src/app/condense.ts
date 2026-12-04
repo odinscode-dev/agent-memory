@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, output, signal } from '@angular/core';
-import { Badge, type BadgeStatus, Button } from '@odinscode/carbide-ng-core';
+import { Badge, type BadgeStatus, Button, type ButtonVariant } from '@odinscode/carbide-ng-core';
 import { Icon, iconCopy, iconRenew } from '@odinscode/carbide-ng-icons';
 import { Api, type CondenseRequest } from './api';
 
@@ -25,7 +25,7 @@ const STATUS_TEXT: Record<CondenseRequest['status'], string> = {
   imports: [Badge, Button, Icon],
   template: `
     <div class="condense">
-      <button cngButton="secondary" type="button" [disabled]="busy()" (click)="start()">
+      <button [cngButton]="variant()" type="button" [disabled]="busy()" (click)="start()">
         <cng-icon [icon]="iconRenew" />
         {{ label() }}
       </button>
@@ -73,7 +73,10 @@ export class CondenseButton {
   private readonly api = inject(Api);
   /** The project to condense; none condenses every project with sessions to condense. */
   readonly project = input<string | null>(null);
+  /** Condense only this session of the project. */
+  readonly session = input<string | null>(null);
   readonly label = input('Verdichten');
+  readonly variant = input<ButtonVariant>('secondary');
   /** The request ended, done or not. */
   readonly finished = output<CondenseRequest>();
 
@@ -115,7 +118,7 @@ export class CondenseButton {
     this.hint.set(false);
     this.copied.set(false);
     try {
-      const request = await this.api.requestCondense(this.project());
+      const request = await this.api.requestCondense(this.project(), this.session());
       this.request.set(request);
       window.location.assign(`agent-memory://condense?request=${encodeURIComponent(request.id)}`);
       this.timer = setInterval(() => void this.poll(), POLL_MS);

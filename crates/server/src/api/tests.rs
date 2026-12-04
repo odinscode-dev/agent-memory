@@ -1280,6 +1280,7 @@ async fn entries_and_sessions_of_another_tenant_stay_hidden(pool: PgPool) {
             Some(json!({"bytes": 10})),
         ),
         ("POST", "/sessions/s-shared/discard", None),
+        ("POST", "/sessions/s-shared/restore", None),
         ("DELETE", "/project-data/app?confirm=app", None),
     ] {
         let (status, body) = guest_call(method, uri, body).await;

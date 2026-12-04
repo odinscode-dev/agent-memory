@@ -59,6 +59,9 @@ pub struct CondenseRequest {
     pub id: Uuid,
     /// The project to condense; none means every project with sessions to condense.
     pub project: Option<String>,
+    /// The one session to condense; none means every session of the project with new parts.
+    #[serde(default)]
+    pub session: Option<String>,
     pub status: CondenseStatus,
     pub requested_by: String,
     pub requested_at: DateTime<Utc>,
@@ -80,6 +83,9 @@ pub struct CondenseRequest {
 pub struct NewCondenseRequest {
     #[serde(default)]
     pub project: Option<String>,
+    /// Condense only this session; its project is taken from the session.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// What the local CLI reports about a request.

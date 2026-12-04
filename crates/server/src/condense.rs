@@ -13,7 +13,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::api::{ApiError, Scoped};
-use crate::store::{Caller, Store, StoreError};
+use crate::store::{Caller, Store, StoreError, validate_session_id};
 
 /// Requests listed in the overview and the cockpit.
 pub const RECENT_REQUESTS: i64 = 5;
@@ -22,6 +22,7 @@ pub const RECENT_REQUESTS: i64 = 5;
 struct RequestRow {
     id: Uuid,
     project: Option<String>,
+    session: Option<String>,
     status: String,
     requested_by: String,
     requested_at: DateTime<Utc>,
@@ -41,6 +42,7 @@ impl TryFrom<RequestRow> for CondenseRequest {
         Ok(CondenseRequest {
             id: row.id,
             project: row.project,
+            session: row.session,
             status: row.status.parse().map_err(StoreError::Invalid)?,
             requested_by: row.requested_by,
             requested_at: row.requested_at,
@@ -57,7 +59,7 @@ impl TryFrom<RequestRow> for CondenseRequest {
 
 macro_rules! columns {
     () => {
-        "id, project, status, requested_by, requested_at, started_at, finished_at, runner, \
+        "id, project, session, status, requested_by, requested_at, started_at, finished_at, runner, \
          sessions, entries, error, note"
     };
 }
@@ -95,15 +97,37 @@ impl Store {
         if let Some(project) = &request.project {
             validate_segment(project)?;
         }
+        let project = match &request.session {
+            Some(session) => {
+                validate_session_id(session)?;
+                let of_session: Option<String> = sqlx::query_scalar(
+                    "select project from sessions where tenant_id = $2 and id = $1",
+                )
+                .bind(session)
+                .bind(self.tenant()?)
+                .fetch_optional(&self.pool)
+                .await?;
+                let of_session = of_session
+                    .ok_or_else(|| StoreError::NotFound(format!("session `{session}`")))?;
+                if request.project.as_ref().is_some_and(|p| *p != of_session) {
+                    return Err(StoreError::Invalid(format!(
+                        "session `{session}` belongs to project `{of_session}`"
+                    )));
+                }
+                Some(of_session)
+            }
+            None => request.project.clone(),
+        };
         let row: RequestRow = sqlx::query_as(concat!(
-            "insert into condense_requests (id, project, requested_by, tenant_id)
-             values ($1, $2, $3, $4)
+            "insert into condense_requests (id, project, session, requested_by, tenant_id)
+             values ($1, $2, $3, $4, $5)
              returning ",
             columns!(),
             ""
         ))
         .bind(Uuid::now_v7())
-        .bind(&request.project)
+        .bind(project)
+        .bind(&request.session)
         .bind(requested_by)
         .bind(self.tenant()?)
         .fetch_one(&self.pool)

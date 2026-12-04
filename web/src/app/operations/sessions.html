@@ -12,7 +12,7 @@
         {{ shown() }} {{ shown() === 1 ? 'Sitzung' : 'Sitzungen' }}, davon {{ waiting() }} nicht verdichtet.
       }
     </p>
-    @if (discardError(); as e) {
+    @if (changeError(); as e) {
       <cng-alert status="negative">{{ e }}</cng-alert>
     }
     <am-condense-result class="condense" [project]="project()" />
@@ -47,17 +47,35 @@
             </td>
             <td cngNum>{{ kib(s.condensed_bytes) }}</td>
             <td>
-              @if (s.needs_condensing) {
-                <button
-                  cngButton="ghost"
-                  type="button"
-                  [disabled]="discarding() === s.id"
-                  title="Nicht verdichten, etwa weil der Verlauf auf einem anderen Rechner liegt"
-                  (click)="discard(s)"
-                >
-                  Verwerfen
-                </button>
-              }
+              <div class="actions">
+                @if (s.needs_condensing) {
+                  <am-condense
+                    [project]="project()"
+                    [session]="s.id"
+                    variant="ghost"
+                    (finished)="condensed()"
+                  />
+                  <button
+                    cngButton="ghost"
+                    type="button"
+                    [disabled]="changing() === s.id"
+                    title="Nicht verdichten, etwa weil der Verlauf auf einem anderen Rechner liegt"
+                    (click)="askDiscard(s)"
+                  >
+                    Verwerfen
+                  </button>
+                } @else if (s.discarded_at) {
+                  <button
+                    cngButton="ghost"
+                    type="button"
+                    [disabled]="changing() === s.id"
+                    title="Wieder als offen führen, damit sie verdichtet werden kann"
+                    (click)="restore(s)"
+                  >
+                    Zurückholen
+                  </button>
+                }
+              </div>
             </td>
           </tr>
         } @empty {
@@ -66,4 +84,22 @@
       </tbody>
     </table>
   }
+  <cng-modal
+    [open]="confirmOpen()"
+    (openChange)="confirmClosed($event)"
+    heading="Sitzung verwerfen?"
+    closeLabel="Schließen"
+    size="small"
+  >
+    @if (toDiscard(); as s) {
+      <p>
+        Die Sitzung <code>{{ short(s) }}</code> vom {{ s.started_at | date: 'dd.MM.yyyy HH:mm' }} wird nicht
+        verdichtet und zählt nicht mehr als offen. Unter „Zurückholen“ lässt sich das rückgängig machen.
+      </p>
+    }
+    <ng-container cngModalFooter>
+      <button cngButton="ghost" type="button" (click)="confirmClosed(false)">Abbrechen</button>
+      <button cngButton="negative" type="button" (click)="discard()">Verwerfen</button>
+    </ng-container>
+  </cng-modal>
 </section>

@@ -32,7 +32,7 @@ The server serves the Angular build from `--web-dir` or `AGENT_MEMORY_WEB_DIR`. 
 | Agent briefing | Compare the rendered briefing and the raw Markdown delivered to the agent. |
 | Entries | Filter by kind or validity, search, compare revisions by line, correct or expire an entry, mark it superseded, add or remove relations. |
 | Skills | Browse files by version, compare revisions and restore an earlier version. |
-| Sessions | Inspect history and unprocessed transcripts, request condensation or discard unavailable sessions. |
+| Sessions | Inspect history and unprocessed transcripts, condense all or single sessions, discard unavailable sessions after a confirmation and restore discarded ones. |
 | Code graph | Search the visual graph, inspect neighboring symbols and dependency impact in the sidebar. |
 | Search probe | Compare raw cosine distances to the configured threshold and inspect keyword matches. Admins only. |
 | Verwaltung | Create and remove tenants and clients, see every client's tenant, role, last use and browser sessions. A new token is shown once. Admins only. |
