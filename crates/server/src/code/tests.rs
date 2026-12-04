@@ -440,8 +440,14 @@ async fn index_now_runs_outside_the_window(pool: PgPool) {
         .upload_graph("claude", "app", &sample_graph("abc"), None)
         .await
         .unwrap();
+    // The indexer runs in the background and may finish such a small graph before the status is
+    // read back, so both states are a correct answer.
     let status = store.index_now("app").await.unwrap();
-    assert_eq!(status.status, "indexing");
+    assert!(
+        matches!(status.status.as_str(), "indexing" | "ready"),
+        "unexpected status {}",
+        status.status
+    );
     wait_ready(&store).await;
     assert_eq!(pending(&pool).await, 0);
     assert!(matches!(
