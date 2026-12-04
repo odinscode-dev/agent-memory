@@ -129,13 +129,15 @@ impl Store {
         let description = validate_skill(&request.name, &request.files)?;
         let hash = skill_hash(&request.files)?;
 
+        let tenant = self.tenant()?;
         let mut tx = self.pool.begin().await?;
         let current: Option<(Uuid, i32, String, bool)> = sqlx::query_as(
             "select id, version, hash, removed_at is not null from skills
-             where project is not distinct from $1 and name = $2 for update",
+             where tenant_id = $3 and project is not distinct from $1 and name = $2 for update",
         )
         .bind(project)
         .bind(&request.name)
+        .bind(tenant)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((_, version, current_hash, removed)) = &current {
@@ -193,8 +195,9 @@ impl Store {
             None => {
                 sqlx::query(
                     "insert into skills
-                         (id, project, name, description, files, hash, author, embedding)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8)",
+                         (id, project, name, description, files, hash, author, embedding,
+                          tenant_id)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 )
                 .bind(Uuid::now_v7())
                 .bind(project)
@@ -204,6 +207,7 @@ impl Store {
                 .bind(&hash)
                 .bind(author)
                 .bind(vector)
+                .bind(tenant)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -224,7 +228,7 @@ impl Store {
         let row: Option<SkillRow> = sqlx::query_as(
             "select project, name, description, version, hash, files, author, updated_at
              from skills
-             where name = $1 and removed_at is null
+             where tenant_id = $4 and name = $1 and removed_at is null
                and (project is not distinct from $2 or ($3 and project is null))
              order by project is null
              limit 1",
@@ -232,6 +236,7 @@ impl Store {
         .bind(name)
         .bind(project)
         .bind(fall_back)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?;
         row.map(Skill::from)
@@ -246,10 +251,11 @@ impl Store {
         check_project(project)?;
         let rows: Vec<SummaryRow> = sqlx::query_as(
             "select project, name, description, version, hash, updated_at from skills
-             where removed_at is null and (project is null or project = $1)
+             where tenant_id = $2 and removed_at is null and (project is null or project = $1)
              order by project is null, name",
         )
         .bind(project)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(SkillSummary::from).collect())
@@ -280,7 +286,8 @@ impl Store {
         let rows: Vec<SummaryRow> = sqlx::query_as(
             "with visible as (
                  select * from skills
-                 where removed_at is null and (project is null or project = $1)
+                 where tenant_id = $6 and removed_at is null
+                   and (project is null or project = $1)
              ),
              semantic as (
                  select id, row_number() over (order by distance) as rank
@@ -307,6 +314,7 @@ impl Store {
         .bind(query)
         .bind(limit)
         .bind(self.vector_max_distance)
+        .bind(self.tenant()?)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -366,11 +374,12 @@ impl Store {
                  select o.version, o.description, o.hash, o.files, o.author, o.changed_at, false
                  from skill_versions o where o.skill_id = s.id
              ) v
-             where s.name = $1 and s.project is not distinct from $2
+             where s.tenant_id = $3 and s.name = $1 and s.project is not distinct from $2
              order by v.version desc",
         )
         .bind(name)
         .bind(project)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         if rows.is_empty() {
@@ -411,11 +420,13 @@ impl Store {
                  select o.version, o.description, o.hash, o.files, o.author, o.changed_at
                  from skill_versions o where o.skill_id = s.id
              ) v
-             where s.name = $1 and s.project is not distinct from $2 and v.version = $3",
+             where s.tenant_id = $4 and s.name = $1 and s.project is not distinct from $2
+               and v.version = $3",
         )
         .bind(name)
         .bind(project)
         .bind(version)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?;
         row.map(Skill::from).ok_or_else(|| {
@@ -457,10 +468,12 @@ impl Store {
         check_project(project)?;
         let removed = sqlx::query(
             "update skills set removed_at = now()
-             where name = $1 and project is not distinct from $2 and removed_at is null",
+             where tenant_id = $3 and name = $1 and project is not distinct from $2
+               and removed_at is null",
         )
         .bind(name)
         .bind(project)
+        .bind(self.tenant()?)
         .execute(&self.pool)
         .await?
         .rows_affected();

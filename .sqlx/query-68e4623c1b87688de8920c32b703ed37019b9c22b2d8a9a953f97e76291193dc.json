@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select name, created_at, last_used_at from clients order by name",
+  "query": "select c.name, t.name as tenant, c.role, c.created_at, c.last_used_at\n             from clients c join tenants t on t.id = c.tenant_id\n             order by t.name, c.name",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,28 @@
       },
       {
         "ordinal": 1,
+        "name": "tenant",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tenants",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clients",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -26,7 +48,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 4,
         "name": "last_used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -43,8 +65,10 @@
     "nullable": [
       false,
       false,
+      false,
+      false,
       true
     ]
   },
-  "hash": "43b8e2f055515b7e7e0a489f8bcbb40c6bdb4ff5ab2fa934428cfc1145e2c53f"
+  "hash": "68e4623c1b87688de8920c32b703ed37019b9c22b2d8a9a953f97e76291193dc"
 }

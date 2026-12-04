@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use agent_memory_core::Role;
 use agent_memory_server::embed::Embedder;
 use agent_memory_server::store::{DEFAULT_VECTOR_MAX_DISTANCE, Store};
 use agent_memory_server::window::IndexWindow;
@@ -54,16 +55,37 @@ enum Command {
         #[arg(long, env = "AGENT_MEMORY_VECTOR_MAX_DISTANCE", default_value_t = DEFAULT_VECTOR_MAX_DISTANCE)]
         vector_max_distance: f64,
     },
+    /// Manage tenants: users or groups whose data is kept apart.
+    #[command(subcommand)]
+    Tenant(TenantCommand),
     /// Manage API clients.
     #[command(subcommand)]
     Client(ClientCommand),
 }
 
 #[derive(Debug, Subcommand)]
-enum ClientCommand {
-    /// Register a client and print its token once.
+enum TenantCommand {
+    /// Create a tenant.
     Add { name: String },
-    /// List registered clients.
+    /// List tenants with the number of their clients.
+    List,
+    /// Remove a tenant that has no clients and no data left.
+    Remove { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum ClientCommand {
+    /// Register a client of a tenant and print its token once.
+    Add {
+        name: String,
+        /// The tenant the client works for.
+        #[arg(long)]
+        tenant: String,
+        /// `member` works with its tenant's data; `admin` also manages tenants and clients.
+        #[arg(long, default_value = "member")]
+        role: Role,
+    },
+    /// List registered clients with their tenant and role.
     List,
     /// Remove a client; its token stops working.
     Remove { name: String },
@@ -121,6 +143,9 @@ async fn main() -> anyhow::Result<()> {
             );
             serve(store, bind, allowed_hosts, web_dir).await
         }
+        Command::Tenant(command) => {
+            manage_tenants(Store::new(pool, Embedder::hashing()), command).await
+        }
         Command::Client(command) => {
             manage_clients(Store::new(pool, Embedder::hashing()), command).await
         }
@@ -174,10 +199,34 @@ async fn shutdown_signal() {
     }
 }
 
+async fn manage_tenants(store: Store, command: TenantCommand) -> anyhow::Result<()> {
+    match command {
+        TenantCommand::Add { name } => {
+            store.create_tenant(&name).await?;
+            println!("Created tenant {name}.");
+        }
+        TenantCommand::List => {
+            for tenant in store.list_tenants().await? {
+                println!(
+                    "{}\tcreated {}\t{} client(s)",
+                    tenant.name,
+                    tenant.created_at.format("%Y-%m-%d"),
+                    tenant.clients
+                );
+            }
+        }
+        TenantCommand::Remove { name } => {
+            store.remove_tenant(&name).await?;
+            println!("Removed tenant {name}.");
+        }
+    }
+    Ok(())
+}
+
 async fn manage_clients(store: Store, command: ClientCommand) -> anyhow::Result<()> {
     match command {
-        ClientCommand::Add { name } => {
-            let token = store.create_client(&name).await?;
+        ClientCommand::Add { name, tenant, role } => {
+            let token = store.create_client(&name, &tenant, role).await?;
             println!("{token}");
             eprintln!("Store this token now; it cannot be shown again.");
         }
@@ -188,8 +237,10 @@ async fn manage_clients(store: Store, command: ClientCommand) -> anyhow::Result<
                     |t| t.format("%Y-%m-%d %H:%M UTC").to_string(),
                 );
                 println!(
-                    "{}\tcreated {}\tlast used {}",
+                    "{}\ttenant {}\t{}\tcreated {}\tlast used {}",
                     client.name,
+                    client.tenant,
+                    client.role,
                     client.created_at.format("%Y-%m-%d"),
                     last
                 );

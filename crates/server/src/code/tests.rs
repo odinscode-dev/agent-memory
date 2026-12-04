@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::embed::Embedder;
+use crate::store::INITIAL_TENANT;
 use crate::window::IndexWindow;
 
 fn sample_graph(commit: &str) -> Vec<u8> {
@@ -42,7 +43,7 @@ fn sample_graph(commit: &str) -> Vec<u8> {
 }
 
 async fn uploaded(pool: PgPool) -> Store {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     store
         .upload_graph("claude", "app", &sample_graph("abc123456789"), None)
         .await
@@ -99,7 +100,7 @@ fn files_labelled_with_part_of_their_path_are_files() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn same_named_files_are_found_by_path(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     store
         .upload_graph("claude", "app", &same_named_files(), None)
         .await
@@ -233,7 +234,7 @@ async fn upload_indexes_every_node(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn upload_rejects_files_without_commit(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let body = br#"{"nodes": [], "links": []}"#;
     assert!(
         store
@@ -406,7 +407,9 @@ async fn pending(pool: &PgPool) -> i64 {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn upload_outside_window_queues_but_finds_identifiers(pool: PgPool) {
-    let store = Store::new(pool.clone(), Embedder::hashing()).with_index_window(closed_window());
+    let store = Store::new(pool.clone(), Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
+        .with_index_window(closed_window());
     let status = store
         .upload_graph("claude", "app", &sample_graph("abc"), None)
         .await
@@ -430,7 +433,9 @@ async fn upload_outside_window_queues_but_finds_identifiers(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn index_now_runs_outside_the_window(pool: PgPool) {
-    let store = Store::new(pool.clone(), Embedder::hashing()).with_index_window(closed_window());
+    let store = Store::new(pool.clone(), Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
+        .with_index_window(closed_window());
     store
         .upload_graph("claude", "app", &sample_graph("abc"), None)
         .await
@@ -447,7 +452,9 @@ async fn index_now_runs_outside_the_window(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn scheduler_starts_queued_graphs_when_the_window_opens(pool: PgPool) {
-    let closed = Store::new(pool.clone(), Embedder::hashing()).with_index_window(closed_window());
+    let closed = Store::new(pool.clone(), Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
+        .with_index_window(closed_window());
     closed
         .upload_graph("claude", "app", &sample_graph("abc"), None)
         .await
@@ -463,7 +470,9 @@ async fn scheduler_starts_queued_graphs_when_the_window_opens(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn unfinished_graphs_go_back_to_the_queue_outside_the_window(pool: PgPool) {
-    let store = Store::new(pool.clone(), Embedder::hashing()).with_index_window(closed_window());
+    let store = Store::new(pool.clone(), Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
+        .with_index_window(closed_window());
     store
         .upload_graph("claude", "app", &sample_graph("abc"), None)
         .await
@@ -519,6 +528,7 @@ async fn wait_status(store: &Store, status: &str) {
 #[sqlx::test(migrations = "./migrations")]
 async fn failed_indexing_is_tried_again_a_few_times(pool: PgPool) {
     let broken = Store::new(pool.clone(), Embedder::tei("http://127.0.0.1:9").unwrap())
+        .in_tenant(INITIAL_TENANT)
         .with_index_window(closed_window());
     broken
         .upload_graph("claude", "app", &sample_graph("abc"), None)
@@ -532,8 +542,9 @@ async fn failed_indexing_is_tried_again_a_few_times(pool: PgPool) {
         .unwrap();
     assert_eq!(failures, 1);
 
-    let working =
-        Store::new(pool.clone(), Embedder::hashing()).with_index_window(IndexWindow::Always);
+    let working = Store::new(pool.clone(), Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
+        .with_index_window(IndexWindow::Always);
     // Too soon after the failure: nothing happens.
     working.start_due_indexing().await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -564,7 +575,7 @@ async fn failed_indexing_is_tried_again_a_few_times(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn duplicate_node_ids_are_refused_with_the_id(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let graph = json!({
         "built_at_commit": "abc",
         "nodes": [
@@ -582,4 +593,59 @@ async fn duplicate_node_ids_are_refused_with_the_id(pool: PgPool) {
         matches!(&error, StoreError::Invalid(m) if m.contains("`a_py`")),
         "{error:?}"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn graphs_of_the_same_project_in_two_tenants_stay_apart(pool: PgPool) {
+    let odin = Store::new(pool.clone(), Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
+        .with_index_window(closed_window());
+    let guest = odin.in_tenant(odin.create_tenant("guest").await.unwrap());
+    odin.upload_graph("odin", "app", &sample_graph("abc"), None)
+        .await
+        .unwrap();
+    guest
+        .upload_graph("guest", "app", &same_named_files(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        odin.graph_status("app").await.unwrap().unwrap().commit,
+        "abc"
+    );
+    assert_eq!(
+        guest.graph_status("app").await.unwrap().unwrap().commit,
+        "def"
+    );
+    assert!(
+        guest
+            .resolve_node("app", "fn_show")
+            .await
+            .is_err_and(|e| matches!(e, StoreError::NotFound(_)))
+    );
+
+    // The scheduler works without a tenant and embeds the queued graphs of every tenant.
+    let scheduler = Store::new(pool.clone(), Embedder::hashing());
+    scheduler.start_due_indexing().await.unwrap();
+    wait_ready(&odin).await;
+    wait_ready(&guest).await;
+    assert_eq!(pending(&pool).await, 0);
+
+    // Replacing one tenant's graph leaves the other's alone.
+    guest
+        .upload_graph("guest", "app", &same_named_files(), Some("ghi".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        odin.graph_status("app").await.unwrap().unwrap().commit,
+        "abc"
+    );
+    let hits = odin
+        .code_search(&CodeSearchRequest {
+            project: "app".into(),
+            query: "showWarning".into(),
+            limit: Some(3),
+        })
+        .await
+        .unwrap();
+    assert_eq!(hits[0].node.id, "fn_show");
 }

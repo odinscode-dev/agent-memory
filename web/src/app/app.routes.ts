@@ -1,5 +1,5 @@
 import type { Routes } from '@angular/router';
-import { signedIn } from './auth';
+import { adminOnly, signedIn } from './auth';
 import { BriefingPage } from './briefing/briefing';
 import { EntriesPage } from './entries/entries';
 import { EntryPage } from './entries/entry';
@@ -8,7 +8,7 @@ import { ListPage } from './lists/list';
 import { ListsPage } from './lists/lists';
 import { NewListPage } from './lists/new-list';
 import { LoginPage } from './login/login';
-import { ClientsPage } from './operations/clients';
+import { AdministrationPage } from './operations/administration';
 import { ProbePage } from './operations/probe';
 import { SessionsPage } from './operations/sessions';
 import { ProjectPage } from './project/project';
@@ -69,11 +69,17 @@ export const routes: Routes = [
   {
     path: 'projects/:project/search-probe',
     component: ProbePage,
-    canActivate: [signedIn],
+    canActivate: [adminOnly],
     title: 'Suchprobe · agent-memory',
   },
   { path: 'search-probe', redirectTo: '' },
-  { path: 'clients', component: ClientsPage, canActivate: [signedIn], title: 'Zugänge · agent-memory' },
+  {
+    path: 'administration',
+    component: AdministrationPage,
+    canActivate: [adminOnly],
+    title: 'Verwaltung · agent-memory',
+  },
+  { path: 'clients', redirectTo: 'administration' },
   {
     path: 'projects/:project/lists',
     component: ListsPage,

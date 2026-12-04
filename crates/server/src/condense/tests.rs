@@ -2,6 +2,7 @@ use agent_memory_core::condense::{CondenseReport, CondenseStatus, NewCondenseReq
 use sqlx::PgPool;
 
 use crate::embed::Embedder;
+use crate::store::INITIAL_TENANT;
 use crate::store::{Store, StoreError};
 
 fn for_project(project: &str) -> NewCondenseRequest {
@@ -12,7 +13,7 @@ fn for_project(project: &str) -> NewCondenseRequest {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_request_runs_from_waiting_to_done(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let created = store
         .create_condense_request("web", &for_project("app"))
         .await
@@ -72,7 +73,7 @@ async fn a_request_runs_from_waiting_to_done(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_failed_request_keeps_its_reason(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let created = store
         .create_condense_request("web", &NewCondenseRequest::default())
         .await
@@ -101,7 +102,7 @@ async fn a_failed_request_keeps_its_reason(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_request_nobody_starts_expires(pool: PgPool) {
-    let store = Store::new(pool.clone(), Embedder::hashing());
+    let store = Store::new(pool.clone(), Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let created = store
         .create_condense_request("web", &for_project("app"))
         .await
@@ -124,7 +125,7 @@ async fn a_request_nobody_starts_expires(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn requests_of_a_project_include_those_for_every_project(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     store
         .create_condense_request("web", &for_project("app"))
         .await
@@ -152,7 +153,7 @@ async fn requests_of_a_project_include_those_for_every_project(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_silent_running_request_fails_and_signs_of_life_keep_it(pool: PgPool) {
-    let store = Store::new(pool.clone(), Embedder::hashing());
+    let store = Store::new(pool.clone(), Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let mut ids = Vec::new();
     for _ in 0..2 {
         let created = store

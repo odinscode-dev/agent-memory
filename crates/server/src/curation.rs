@@ -70,7 +70,7 @@ impl Store {
                                 and (f.valid_until is null or f.valid_until > now())
                               order by f.path) as superseded_by
                  from entries e
-                 where e.project = $1 and e.kind not in ('session', 'state')
+                 where e.tenant_id = $5 and e.project = $1 and e.kind not in ('session', 'state')
                    and ($2::text is null or e.kind = $2)
              ) l
              where case $3
@@ -86,6 +86,7 @@ impl Store {
         .bind(kind.map(Kind::as_str))
         .bind(filter)
         .bind(LISTING_LIMIT)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -152,12 +153,13 @@ impl Store {
             return Err(supersedes_cycle_error(&change.from, &change.to));
         }
         sqlx::query(
-            "insert into relations (from_id, to_id, kind) values ($1, $2, $3)
+            "insert into relations (from_id, to_id, kind, tenant_id) values ($1, $2, $3, $4)
              on conflict do nothing",
         )
         .bind(from)
         .bind(to)
         .bind(change.kind.as_str())
+        .bind(self.tenant()?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -188,8 +190,9 @@ impl Store {
 
     async fn entry_id(&self, path: &str) -> Result<Uuid, StoreError> {
         project_of(path)?;
-        sqlx::query_scalar("select id from entries where path = $1")
+        sqlx::query_scalar("select id from entries where tenant_id = $2 and path = $1")
             .bind(path)
+            .bind(self.tenant()?)
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| StoreError::NotFound(format!("entry `{path}`")))

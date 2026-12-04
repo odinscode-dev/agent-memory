@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use pgvector::Vector;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::embed::BACKGROUND_BATCH;
 use crate::store::{IndexRun, Store, StoreError, exact_filtered_scan};
@@ -327,9 +328,10 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "insert into code_graphs
-                 (project, commit, node_count, edge_count, status, uploaded_by, uploaded_at)
-             values ($1, $2, $3, $4, $6, $5, now())
-             on conflict (project) do update
+                 (project, commit, node_count, edge_count, status, uploaded_by, uploaded_at,
+                  tenant_id)
+             values ($1, $2, $3, $4, $6, $5, now(), $7)
+             on conflict (tenant_id, project) do update
              set commit = excluded.commit, node_count = excluded.node_count,
                  edge_count = excluded.edge_count, status = excluded.status, error = null,
                  uploaded_by = excluded.uploaded_by, uploaded_at = now(), indexed_at = null,
@@ -341,6 +343,7 @@ impl Store {
         .bind(i32::try_from(edges.len()).unwrap_or(i32::MAX))
         .bind(author)
         .bind(if start_now { "indexing" } else { "queued" })
+        .bind(self.tenant()?)
         .execute(&mut *tx)
         .await?;
 
@@ -349,11 +352,11 @@ impl Store {
         // An unchanged node keeps its embedding; a changed one is embedded again.
         sqlx::query(
             "insert into code_nodes
-                 (project, id, label, qualified, kind, source_file, source_location, words,
-                  text_hash)
-             select $1, * from unnest($2::text[], $3::text[], $4::text[], $5::text[],
-                                      $6::text[], $7::text[], $8::text[], $9::bytea[])
-             on conflict (project, id) do update
+                 (tenant_id, project, id, label, qualified, kind, source_file, source_location,
+                  words, text_hash)
+             select $10, $1, * from unnest($2::text[], $3::text[], $4::text[], $5::text[],
+                                           $6::text[], $7::text[], $8::text[], $9::bytea[])
+             on conflict (tenant_id, project, id) do update
              set label = excluded.label, qualified = excluded.qualified, kind = excluded.kind,
                  source_file = excluded.source_file, source_location = excluded.source_location,
                  words = excluded.words,
@@ -385,35 +388,42 @@ impl Store {
                 .map(|n| n.text_hash.clone())
                 .collect::<Vec<_>>(),
         )
+        .bind(self.tenant()?)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("delete from code_nodes where project = $1 and id <> all($2)")
-            .bind(project)
-            .bind(&ids)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "delete from code_nodes where tenant_id = $3 and project = $1 and id <> all($2)",
+        )
+        .bind(project)
+        .bind(&ids)
+        .bind(self.tenant()?)
+        .execute(&mut *tx)
+        .await?;
 
-        sqlx::query("delete from code_edges where project = $1")
+        sqlx::query("delete from code_edges where tenant_id = $2 and project = $1")
             .bind(project)
+            .bind(self.tenant()?)
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "insert into code_edges (project, source, target, relation)
-             select $1, * from unnest($2::text[], $3::text[], $4::text[])",
+            "insert into code_edges (tenant_id, project, source, target, relation)
+             select $5, $1, * from unnest($2::text[], $3::text[], $4::text[])",
         )
         .bind(project)
         .bind(edges.iter().map(|e| e.0.clone()).collect::<Vec<_>>())
         .bind(edges.iter().map(|e| e.1.clone()).collect::<Vec<_>>())
         .bind(edges.iter().map(|e| e.2.clone()).collect::<Vec<_>>())
+        .bind(self.tenant()?)
         .execute(&mut *tx)
         .await?;
         // A graph whose nodes all kept their embeddings needs no indexing.
         sqlx::query(
             "update code_graphs set status = 'ready', indexed_at = now()
-             where project = $1 and not exists (
-                 select 1 from code_nodes where project = $1 and embedding is null)",
+             where tenant_id = $2 and project = $1 and not exists (
+                 select 1 from code_nodes where tenant_id = $2 and project = $1 and embedding is null)",
         )
         .bind(project)
+        .bind(self.tenant()?)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -433,25 +443,34 @@ impl Store {
     }
 
     fn forced_run(&self, project: &str) -> bool {
-        self.indexing
-            .lock()
-            .is_ok_and(|runs| runs.get(project).is_some_and(|run| run.forced))
+        let Some(tenant) = self.tenant else {
+            return false;
+        };
+        self.indexing.lock().is_ok_and(|runs| {
+            runs.get(&(tenant, project.to_owned()))
+                .is_some_and(|run| run.forced)
+        })
     }
 
     /// Embeds pending nodes of a project in the background. If an indexer already runs for the
     /// project, it is told to look again when done; `forced` lets it run outside the window.
     pub fn spawn_indexer(&self, project: String, forced: bool) {
+        let Some(tenant) = self.tenant else {
+            tracing::error!(%project, "indexer started without a tenant");
+            return;
+        };
+        let key = (tenant, project.clone());
         {
             let Ok(mut runs) = self.indexing.lock() else {
                 return;
             };
-            if let Some(run) = runs.get_mut(&project) {
+            if let Some(run) = runs.get_mut(&key) {
                 run.again = true;
                 run.forced |= forced;
                 return;
             }
             runs.insert(
-                project.clone(),
+                key.clone(),
                 IndexRun {
                     forced,
                     again: false,
@@ -460,19 +479,21 @@ impl Store {
         }
         let store = self.clone();
         tokio::spawn(async move {
-            let uploaded_at: Option<DateTime<Utc>> =
-                sqlx::query_scalar("select uploaded_at from code_graphs where project = $1")
-                    .bind(&project)
-                    .fetch_optional(&store.pool)
-                    .await
-                    .ok()
-                    .flatten();
+            let uploaded_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+                "select uploaded_at from code_graphs where tenant_id = $2 and project = $1",
+            )
+            .bind(&project)
+            .bind(tenant)
+            .fetch_optional(&store.pool)
+            .await
+            .ok()
+            .flatten();
             let result = store.index_pending(&project).await;
             let rerun = store
                 .indexing
                 .lock()
                 .ok()
-                .and_then(|mut runs| runs.remove(&project))
+                .and_then(|mut runs| runs.remove(&key))
                 .filter(|run| run.again);
             match result {
                 Ok(()) => {
@@ -491,11 +512,12 @@ impl Store {
                         "update code_graphs
                          set status = 'failed', error = $2, failures = failures + 1,
                              failed_at = now()
-                         where project = $1 and uploaded_at = $3",
+                         where tenant_id = $4 and project = $1 and uploaded_at = $3",
                     )
                     .bind(&project)
                     .bind(error.to_string())
                     .bind(uploaded_at)
+                    .bind(tenant)
                     .execute(&store.pool)
                     .await;
                 }
@@ -508,10 +530,11 @@ impl Store {
         self.require_graph(project).await?;
         sqlx::query(
             "update code_graphs set status = 'indexing', error = null
-             where project = $1 and exists (
-                 select 1 from code_nodes where project = $1 and embedding is null)",
+             where tenant_id = $2 and project = $1 and exists (
+                 select 1 from code_nodes where tenant_id = $2 and project = $1 and embedding is null)",
         )
         .bind(project)
+        .bind(self.tenant()?)
         .execute(&self.pool)
         .await?;
         self.spawn_indexer(project.to_owned(), true);
@@ -522,29 +545,34 @@ impl Store {
     /// when the window is closed and nobody works on them, for example after a restart.
     pub async fn start_due_indexing(&self) -> Result<(), StoreError> {
         let open = self.window.contains(Utc::now());
-        let projects: Vec<String> = sqlx::query_scalar(
-            "select project from code_graphs
+        // Oldest uploads first, whichever tenant they belong to, so that no tenant waits behind
+        // another's stream of uploads.
+        let graphs: Vec<(Uuid, String)> = sqlx::query_as(
+            "select tenant_id, project from code_graphs
              where status in ('queued', 'indexing')
                 or ($1 and status = 'failed' and failures < $2
-                    and failed_at < now() - make_interval(mins => $3))",
+                    and failed_at < now() - make_interval(mins => $3))
+             order by uploaded_at",
         )
         .bind(open)
         .bind(MAX_INDEX_FAILURES)
         .bind(RETRY_AFTER_MINUTES)
         .fetch_all(&self.pool)
         .await?;
-        for project in projects {
+        for (tenant, project) in graphs {
+            let key = (tenant, project);
             let running = self
                 .indexing
                 .lock()
-                .is_ok_and(|runs| runs.contains_key(&project));
+                .is_ok_and(|runs| runs.contains_key(&key));
             if running {
                 continue;
             }
+            let store = self.in_tenant(tenant);
             if open {
-                self.spawn_indexer(project, false);
+                store.spawn_indexer(key.1, false);
             } else {
-                self.requeue(&project).await?;
+                store.requeue(&key.1).await?;
             }
         }
         Ok(())
@@ -567,9 +595,10 @@ impl Store {
 
     async fn requeue(&self, project: &str) -> Result<(), StoreError> {
         sqlx::query(
-            "update code_graphs set status = 'queued' where project = $1 and status = 'indexing'",
+            "update code_graphs set status = 'queued' where tenant_id = $2 and project = $1 and status = 'indexing'",
         )
         .bind(project)
+        .bind(self.tenant()?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -587,29 +616,32 @@ impl Store {
             if !started {
                 sqlx::query(
                     "update code_graphs set status = 'indexing', error = null
-                     where project = $1 and status <> 'indexing'",
+                     where tenant_id = $2 and project = $1 and status <> 'indexing'",
                 )
                 .bind(project)
+                .bind(self.tenant()?)
                 .execute(&self.pool)
                 .await?;
                 started = true;
             }
             let rows: Vec<PendingNode> = sqlx::query_as(
                 "select id, qualified, kind, source_file, text_hash from code_nodes
-                 where project = $1 and embedding is null
+                 where tenant_id = $3 and project = $1 and embedding is null
                  order by id limit $2",
             )
             .bind(project)
             .bind(i64::try_from(BACKGROUND_BATCH).unwrap_or(i64::MAX))
+            .bind(self.tenant()?)
             .fetch_all(&self.pool)
             .await?;
             if rows.is_empty() {
                 let done = sqlx::query(
                     "update code_graphs set status = 'ready', indexed_at = now()
-                     where project = $1 and not exists (
-                         select 1 from code_nodes where project = $1 and embedding is null)",
+                     where tenant_id = $2 and project = $1 and not exists (
+                         select 1 from code_nodes where tenant_id = $2 and project = $1 and embedding is null)",
                 )
                 .bind(project)
+                .bind(self.tenant()?)
                 .execute(&self.pool)
                 .await?
                 .rows_affected();
@@ -629,12 +661,13 @@ impl Store {
             for (node, vector) in rows.iter().zip(vectors) {
                 sqlx::query(
                     "update code_nodes set embedding = $3
-                     where project = $1 and id = $2 and text_hash = $4",
+                     where tenant_id = $5 and project = $1 and id = $2 and text_hash = $4",
                 )
                 .bind(project)
                 .bind(&node.id)
                 .bind(Vector::from(vector))
                 .bind(&node.text_hash)
+                .bind(self.tenant()?)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -648,10 +681,11 @@ impl Store {
             "select commit, node_count, edge_count, status, error, uploaded_by, uploaded_at,
                     indexed_at,
                     (select count(*) from code_nodes n
-                     where n.project = g.project and n.embedding is null) as pending
-             from code_graphs g where project = $1",
+                     where n.tenant_id = g.tenant_id and n.project = g.project and n.embedding is null) as pending
+             from code_graphs g where tenant_id = $2 and project = $1",
         )
         .bind(project)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|row| GraphStatus {
@@ -681,11 +715,12 @@ impl Store {
         let query = query.trim().trim_start_matches("./");
         let exact: Option<NodeRow> = sqlx::query_as(
             "select id, qualified, kind, source_file, source_location from code_nodes
-             where project = $1 and (id = $2 or (kind = 'file' and source_file = $2))
+             where tenant_id = $3 and project = $1 and (id = $2 or (kind = 'file' and source_file = $2))
              order by (id = $2) desc limit 1",
         )
         .bind(project)
         .bind(query)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?;
         if let Some(row) = exact {
@@ -693,7 +728,7 @@ impl Store {
         }
         let candidates: Vec<NodeRow> = sqlx::query_as(
             "select id, qualified, kind, source_file, source_location from code_nodes
-             where project = $1
+             where tenant_id = $3 and project = $1
                and (lower(qualified) = lower($2) or lower(qualified) = lower($2) || '()'
                     or lower(label) = lower($2)
                     or lower(label) = lower($2) || '()' or lower(label) = '.' || lower($2) || '()')
@@ -702,6 +737,7 @@ impl Store {
         )
         .bind(project)
         .bind(query)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         match candidates.len() {
@@ -731,10 +767,11 @@ impl Store {
     ) -> Result<HashMap<String, CodeNode>, StoreError> {
         let rows: Vec<NodeRow> = sqlx::query_as(
             "select id, qualified, kind, source_file, source_location from code_nodes
-             where project = $1 and id = any($2)",
+             where tenant_id = $3 and project = $1 and id = any($2)",
         )
         .bind(project)
         .bind(ids)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -772,7 +809,7 @@ impl Store {
                 "with semantic as (
                      select id, row_number() over (order by distance) as rank
                      from (select id, embedding <=> $2 as distance from code_nodes
-                           where project = $1 and embedding is not null
+                           where tenant_id = $6 and project = $1 and embedding is not null
                            order by distance limit 50) s
                      where distance <= $5
                  ),
@@ -780,7 +817,7 @@ impl Store {
                      select id, row_number() over (order by relevance desc) as rank
                      from (select id, ts_rank_cd(search, q) as relevance
                            from code_nodes, plainto_tsquery('simple', $3) q
-                           where project = $1 and search @@ q
+                           where tenant_id = $6 and project = $1 and search @@ q
                            order by relevance desc limit 50) l
                  )
                  select n.id, n.qualified, n.kind, n.source_file, n.source_location,
@@ -789,7 +826,7 @@ impl Store {
                  from code_nodes n
                  left join semantic s on s.id = n.id
                  left join lexical l on l.id = n.id
-                 where n.project = $1 and (s.id is not null or l.id is not null)
+                 where n.tenant_id = $6 and n.project = $1 and (s.id is not null or l.id is not null)
                  order by score desc, n.kind = 'concept', n.qualified
                  limit $4",
             )
@@ -798,6 +835,7 @@ impl Store {
             .bind(words)
             .bind(i64::from(limit))
             .bind(self.vector_max_distance)
+            .bind(self.tenant()?)
             .fetch_all(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -829,9 +867,9 @@ impl Store {
             "select e.relation, e.source = $2 as outgoing, n.id, n.qualified, n.kind,
                         n.source_file, n.source_location
                  from code_edges e
-                 join code_nodes n on n.project = e.project
+                 join code_nodes n on n.tenant_id = e.tenant_id and n.project = e.project
                       and n.id = case when e.source = $2 then e.target else e.source end
-                 where e.project = $1
+                 where e.tenant_id = $5 and e.project = $1
                    and (($3 and e.source = $2) or ($4 and e.target = $2))
                  order by outgoing desc, e.relation, n.qualified",
         )
@@ -839,6 +877,7 @@ impl Store {
         .bind(&node.id)
         .bind(direction != Direction::Incoming)
         .bind(direction != Direction::Outgoing)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let omitted = rows.len().saturating_sub(MAX_NEIGHBORS);
@@ -865,12 +904,13 @@ impl Store {
     }
 
     async fn edges(&self, project: &str) -> Result<Vec<(String, String, String)>, StoreError> {
-        Ok(
-            sqlx::query_as("select source, target, relation from code_edges where project = $1")
-                .bind(project)
-                .fetch_all(&self.pool)
-                .await?,
+        Ok(sqlx::query_as(
+            "select source, target, relation from code_edges where tenant_id = $2 and project = $1",
         )
+        .bind(project)
+        .bind(self.tenant()?)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Nodes and edges of a code graph for drawing it, cut to the best connected nodes.
@@ -891,13 +931,14 @@ impl Store {
             .filter(|p| !p.is_empty());
         let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
             "select id, label, kind, source_file from code_nodes
-             where project = $1
+             where tenant_id = $4 and project = $1
                and (cardinality($2::text[]) = 0 or kind = any($2))
                and ($3::text is null or starts_with(source_file, $3))",
         )
         .bind(project)
         .bind(&request.kinds)
         .bind(prefix)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let edges = self.edges(project).await?;
@@ -1017,20 +1058,21 @@ impl Store {
         let path = path.trim().trim_start_matches("./");
         let rows: Vec<NodeRow> = sqlx::query_as(
             "select id, qualified, kind, source_file, source_location from code_nodes
-             where project = $1 and source_file = $2
+             where tenant_id = $3 and project = $1 and source_file = $2
              order by kind <> 'file',
                       coalesce(nullif(regexp_replace(source_location, '\\D', '', 'g'), '')::int, 0),
                       qualified",
         )
         .bind(project)
         .bind(path)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
         let used_by: Vec<String> = sqlx::query_scalar(
             "select distinct user_node.source_file from code_edges e
-             join code_nodes user_node on user_node.project = e.project and user_node.id = e.source
-             where e.project = $1 and e.target = any($2) and e.relation = any($3)
+             join code_nodes user_node on user_node.tenant_id = e.tenant_id and user_node.project = e.project and user_node.id = e.source
+             where e.tenant_id = $5 and e.project = $1 and e.target = any($2) and e.relation = any($3)
                and user_node.source_file is not null and user_node.source_file <> $4
              order by 1",
         )
@@ -1038,13 +1080,14 @@ impl Store {
         .bind(&ids)
         .bind(DEPENDENCY_RELATIONS)
         .bind(path)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let mut refs = ids.clone();
         refs.push(path.to_owned());
         let entries: Vec<(String, String, String)> = sqlx::query_as(
             "select path, kind, summary from entries e
-             where project = $1 and code_refs && $2
+             where tenant_id = $3 and project = $1 and code_refs && $2
                and (valid_until is null or valid_until > now())
                and not exists (
                    select 1 from relations r join entries s on s.id = r.from_id
@@ -1054,6 +1097,7 @@ impl Store {
         )
         .bind(project)
         .bind(&refs)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         if rows.is_empty() && entries.is_empty() {

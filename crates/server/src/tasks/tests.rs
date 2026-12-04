@@ -3,9 +3,10 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::embed::Embedder;
+use crate::store::INITIAL_TENANT;
 
 fn store(pool: PgPool) -> Store {
-    Store::new(pool, Embedder::hashing())
+    Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT)
 }
 
 fn task(reference: &str, depends_on: &[&str]) -> NewTask {

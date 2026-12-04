@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select count(*) as \"count!\" from sessions\n               where tenant_id = $2 and project = $1 and discarded_at is null\n                 and (ended_at is not null or started_at < now() - interval '12 hours')\n                 and (condensed_at is null\n                      or condensed_bytes < transcript_bytes\n                      or (transcript_bytes is null and ended_at > condensed_at))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8ffaa855fe31ae98698427f873320639fb353f23d9f0cf3244d9b3c9a9a306bc"
+}

@@ -338,9 +338,9 @@ impl Store {
         let list_id = Uuid::now_v7();
         let inserted = sqlx::query(
             "insert into task_lists
-                 (id, project, name, title, description, rules, autopilot, created_by)
-             values ($1, $2, $3, $4, $5, $6, $7, $8)
-             on conflict (project, name) do nothing",
+                 (id, project, name, title, description, rules, autopilot, created_by, tenant_id)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             on conflict (tenant_id, project, name) do nothing",
         )
         .bind(list_id)
         .bind(&request.project)
@@ -350,15 +350,18 @@ impl Store {
         .bind(request.rules.trim())
         .bind(request.autopilot.unwrap_or(true))
         .bind(author)
+        .bind(self.tenant()?)
         .execute(&mut *tx)
         .await?
         .rows_affected();
         if inserted == 0 {
             let closed: bool = sqlx::query_scalar(
-                "select status = 'closed' from task_lists where project = $1 and name = $2",
+                "select status = 'closed' from task_lists
+                 where tenant_id = $3 and project = $1 and name = $2",
             )
             .bind(&request.project)
             .bind(&request.name)
+            .bind(self.tenant()?)
             .fetch_one(&mut *tx)
             .await?;
             return Err(StoreError::Invalid(if closed {
@@ -397,7 +400,7 @@ impl Store {
         tasks: Vec<NewTask>,
     ) -> Result<TaskListDetail, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let list = open_list_for_update(&mut tx, project, name).await?;
+        let list = open_list_for_update(&mut tx, self.tenant()?, project, name).await?;
         let existing: Vec<(String, Uuid, Vec<String>)> = sqlx::query_as(
             "select t.ref, t.id,
                     array(select d.ref from tasks d where d.id = any(t.depends_on))
@@ -441,11 +444,12 @@ impl Store {
         validate_segment(project)?;
         let rows: Vec<ListRow> = sqlx::query_as(sql!(
             "select {LIST_COLUMNS} from task_lists
-             where project = $1 and ($2 or status = 'open')
+             where tenant_id = $3 and project = $1 and ($2 or status = 'open')
              order by status = 'closed', created_at desc"
         ))
         .bind(project)
         .bind(with_closed)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let mut lists = Vec::with_capacity(rows.len());
@@ -512,7 +516,7 @@ impl Store {
         };
         let claimer = session.unwrap_or(author);
         let mut tx = self.pool.begin().await?;
-        let list = open_list_for_update(&mut tx, project, &name).await?;
+        let list = open_list_for_update(&mut tx, self.tenant()?, project, &name).await?;
 
         let held: Option<TaskRow> = sqlx::query_as(sql!(
             "update tasks t set lease_until = now() + interval '{LEASE}', updated_at = now(),
@@ -647,7 +651,7 @@ impl Store {
         }
 
         let mut tx = self.pool.begin().await?;
-        let list = open_list_for_update(&mut tx, project, name).await?;
+        let list = open_list_for_update(&mut tx, self.tenant()?, project, name).await?;
         let current: TaskRow = task_row(&mut tx, list.id, reference).await?;
         if current.status != "in_progress" {
             return Err(StoreError::Invalid(if current.status == "open" {
@@ -740,7 +744,7 @@ impl Store {
         let description = update.description.map(|d| d.trim().to_owned());
         let rules = update.rules.map(|r| r.trim().to_owned());
         let mut tx = self.pool.begin().await?;
-        let list = open_list_for_update(&mut tx, project, name).await?;
+        let list = open_list_for_update(&mut tx, self.tenant()?, project, name).await?;
         let mut changed = Vec::new();
         if title.as_ref().is_some_and(|t| *t != list.title) {
             changed.push("title");
@@ -785,7 +789,7 @@ impl Store {
             return Err(StoreError::Invalid("the note is empty".into()));
         }
         let mut tx = self.pool.begin().await?;
-        let list = open_list_for_update(&mut tx, project, name).await?;
+        let list = open_list_for_update(&mut tx, self.tenant()?, project, name).await?;
         let task_id = match reference {
             Some(reference) => {
                 let row = task_row(&mut tx, list.id, reference).await?;
@@ -819,7 +823,7 @@ impl Store {
             return Err(StoreError::Invalid("the answer is empty".into()));
         }
         let mut tx = self.pool.begin().await?;
-        let list = open_list_for_update(&mut tx, project, name).await?;
+        let list = open_list_for_update(&mut tx, self.tenant()?, project, name).await?;
         let current = task_row(&mut tx, list.id, reference).await?;
         if current.status != "needs_input" && current.status != "failed" {
             return Err(StoreError::Invalid(format!(
@@ -862,10 +866,12 @@ impl Store {
         validate_segment(project)?;
         let mut tx = self.pool.begin().await?;
         let list: ListRow = sqlx::query_as(sql!(
-            "select {LIST_COLUMNS} from task_lists where project = $1 and name = $2 for update"
+            "select {LIST_COLUMNS} from task_lists
+             where tenant_id = $3 and project = $1 and name = $2 for update"
         ))
         .bind(project)
         .bind(name)
+        .bind(self.tenant()?)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| StoreError::NotFound(format!("task list `{name}` in {project}")))?;
@@ -918,12 +924,13 @@ impl Store {
         validate_segment(project)?;
         let lists: Vec<(Uuid, String)> = sqlx::query_as(
             "select l.id, l.name from task_lists l
-             where l.project = $1 and l.status = 'open' and l.autopilot
+             where l.tenant_id = $3 and l.project = $1 and l.status = 'open' and l.autopilot
                and exists (select 1 from tasks t where t.list_id = l.id and t.claimed_by = $2)
              order by l.created_at",
         )
         .bind(project)
         .bind(session)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let ids: Vec<Uuid> = lists.iter().map(|l| l.0).collect();
@@ -993,11 +1000,12 @@ impl Store {
         Ok(sqlx::query_as(sql!(
             "select t.ref, t.title from tasks t
              join task_lists l on l.id = t.list_id
-             where l.project = $1 and l.name = $2 and {TAKEABLE}
+             where l.tenant_id = $3 and l.project = $1 and l.name = $2 and {TAKEABLE}
              order by t.position limit 1"
         ))
         .bind(project)
         .bind(list)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?)
     }
@@ -1036,13 +1044,15 @@ impl Store {
             // has tasks to take.
             let held: Option<String> = sqlx::query_scalar(sql!(
                 "select l.name from task_lists l join tasks h on h.list_id = l.id
-                 where l.project = $1 and l.status = 'open' and h.claimed_by = $2
+                 where l.tenant_id = $3 and l.project = $1 and l.status = 'open'
+                   and h.claimed_by = $2
                    and (h.status = 'in_progress'
                         or exists (select 1 from tasks t where t.list_id = l.id and {TAKEABLE}))
                  order by h.updated_at desc limit 1"
             ))
             .bind(project)
             .bind(session)
+            .bind(self.tenant()?)
             .fetch_optional(&self.pool)
             .await?;
             if let Some(name) = held {
@@ -1051,10 +1061,11 @@ impl Store {
         }
         let lists: Vec<(String, bool)> = sqlx::query_as(sql!(
             "select l.name, exists (select 1 from tasks t where t.list_id = l.id and {TAKEABLE})
-             from task_lists l where l.project = $1 and l.status = 'open'
+             from task_lists l where l.tenant_id = $2 and l.project = $1 and l.status = 'open'
              order by l.created_at"
         ))
         .bind(project)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let with_work: Vec<&String> = lists.iter().filter(|l| l.1).map(|l| &l.0).collect();
@@ -1088,10 +1099,12 @@ impl Store {
     async fn list_row(&self, project: &str, name: &str) -> Result<ListRow, StoreError> {
         validate_segment(project)?;
         sqlx::query_as(sql!(
-            "select {LIST_COLUMNS} from task_lists where project = $1 and name = $2"
+            "select {LIST_COLUMNS} from task_lists
+             where tenant_id = $3 and project = $1 and name = $2"
         ))
         .bind(project)
         .bind(name)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| StoreError::NotFound(format!("task list `{name}` in {project}")))
@@ -1225,15 +1238,18 @@ fn report(detail: &TaskListDetail) -> String {
 
 async fn open_list_for_update(
     tx: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
     project: &str,
     name: &str,
 ) -> Result<ListRow, StoreError> {
     validate_segment(project)?;
     let row: ListRow = sqlx::query_as(sql!(
-        "select {LIST_COLUMNS} from task_lists where project = $1 and name = $2 for update"
+        "select {LIST_COLUMNS} from task_lists
+         where tenant_id = $3 and project = $1 and name = $2 for update"
     ))
     .bind(project)
     .bind(name)
+    .bind(tenant)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| StoreError::NotFound(format!("task list `{name}` in {project}")))?;

@@ -19,8 +19,7 @@ use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::api::ClientName;
-use crate::store::Store;
+use crate::store::{Caller, Store};
 
 const INSTRUCTIONS: &str = "Memory for coding agents. Call `context` with the project name at the \
 start of work. Use `search` before deciding something that may have been decided before, and \
@@ -172,8 +171,8 @@ pub struct MemoryServer {
 fn author(parts: &Parts) -> String {
     parts
         .extensions
-        .get::<ClientName>()
-        .map_or_else(|| "unknown".to_owned(), |client| client.0.clone())
+        .get::<Caller>()
+        .map_or_else(|| "unknown".to_owned(), |caller| caller.client.clone())
 }
 
 fn saved(entry: &Entry) -> String {
@@ -182,6 +181,16 @@ fn saved(entry: &Entry) -> String {
 
 #[tool_router(router = tool_router)]
 impl MemoryServer {
+    /// The store of the caller's tenant. Every tool works through it, so that a call never sees
+    /// another tenant's data, whichever MCP session it arrives on.
+    fn scoped(&self, parts: &Parts) -> Result<Store, String> {
+        parts
+            .extensions
+            .get::<Caller>()
+            .map(|caller| self.store.in_tenant(caller.tenant))
+            .ok_or_else(|| "not signed in".to_owned())
+    }
+
     pub fn new(store: Store) -> Self {
         MemoryServer {
             store,
@@ -198,9 +207,10 @@ impl MemoryServer {
     )]
     async fn context(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .context(&params.project)
             .await
             .map_err(|e| e.public_message())
@@ -212,10 +222,11 @@ impl MemoryServer {
     )]
     async fn search(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<SearchRequest>,
     ) -> Result<String, String> {
         let hits = self
-            .store
+            .scoped(&parts)?
             .search(&request)
             .await
             .map_err(|e| e.public_message())?;
@@ -238,9 +249,13 @@ impl MemoryServer {
     }
 
     #[tool(description = "Read one entry in full, including expired ones.")]
-    async fn read(&self, Parameters(params): Parameters<PathParams>) -> Result<String, String> {
+    async fn read(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<PathParams>,
+    ) -> Result<String, String> {
         match self
-            .store
+            .scoped(&parts)?
             .read(&params.path)
             .await
             .map_err(|e| e.public_message())?
@@ -265,7 +280,7 @@ impl MemoryServer {
         Parameters(request): Parameters<RememberRequest>,
     ) -> Result<String, String> {
         let entry = self
-            .store
+            .scoped(&parts)?
             .remember(&author(&parts), request)
             .await
             .map_err(|e| e.public_message())?;
@@ -282,7 +297,7 @@ impl MemoryServer {
         Parameters(params): Parameters<SetStateParams>,
     ) -> Result<String, String> {
         let entry = self
-            .store
+            .scoped(&parts)?
             .set_state(&author(&parts), &params.project, &params.text)
             .await
             .map_err(|e| e.public_message())?;
@@ -299,7 +314,7 @@ impl MemoryServer {
         Parameters(params): Parameters<PathParams>,
     ) -> Result<String, String> {
         let entry = self
-            .store
+            .scoped(&parts)?
             .forget(&author(&parts), &params.path)
             .await
             .map_err(|e| e.public_message())?;
@@ -315,15 +330,16 @@ impl MemoryServer {
     )]
     async fn code_search(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<CodeSearchRequest>,
     ) -> Result<String, String> {
         let status = self
-            .store
+            .scoped(&parts)?
             .graph_status(&request.project)
             .await
             .map_err(|e| e.public_message())?;
         let hits = self
-            .store
+            .scoped(&parts)?
             .code_search(&request)
             .await
             .map_err(|e| e.public_message())?;
@@ -337,9 +353,10 @@ impl MemoryServer {
     )]
     async fn code_context(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<FileRequest>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .code_file(&request.project, &request.path)
             .await
             .map(|context| context.to_markdown())
@@ -352,9 +369,10 @@ impl MemoryServer {
     )]
     async fn code_neighbors(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<NodeRequest>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .code_neighbors(&request.project, &request.node, request.direction)
             .await
             .map(|neighbors| neighbors.to_markdown())
@@ -364,9 +382,10 @@ impl MemoryServer {
     #[tool(description = "Shortest connection between two code nodes.")]
     async fn code_path(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<PathRequest>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .code_path(&request.project, &request.from, &request.to)
             .await
             .map(|path| path.to_markdown())
@@ -380,9 +399,10 @@ impl MemoryServer {
     )]
     async fn code_impact(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<ImpactRequest>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .code_impact(&request.project, &request.node, request.depth)
             .await
             .map(|impact| impact.to_markdown())
@@ -403,7 +423,7 @@ impl MemoryServer {
         Extension(parts): Extension<Parts>,
         Parameters(request): Parameters<CreateTaskList>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .create_task_list(&author(&parts), request)
             .await
             .map(|detail| detail.to_markdown())
@@ -416,7 +436,7 @@ impl MemoryServer {
         Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<AddTasksParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .add_tasks(&author(&parts), &params.project, &params.list, params.tasks)
             .await
             .map(|detail| detail.to_markdown())
@@ -426,10 +446,11 @@ impl MemoryServer {
     #[tool(description = "The task lists of a project with their progress.")]
     async fn task_lists(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<ListsParams>,
     ) -> Result<String, String> {
         let lists = self
-            .store
+            .scoped(&parts)?
             .task_lists(&params.project, params.closed)
             .await
             .map_err(|e| e.public_message())?;
@@ -449,9 +470,10 @@ impl MemoryServer {
     )]
     async fn task_list_status(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<ListParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .task_list(&params.project, &params.list)
             .await
             .map(|detail| detail.to_markdown())
@@ -470,7 +492,7 @@ impl MemoryServer {
         Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<NextTaskParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .next_task(
                 &author(&parts),
                 &params.project,
@@ -494,7 +516,7 @@ impl MemoryServer {
         Parameters(params): Parameters<FinishTaskParams>,
     ) -> Result<String, String> {
         let task = self
-            .store
+            .scoped(&parts)?
             .finish_task(
                 &author(&parts),
                 &params.project,
@@ -531,7 +553,7 @@ impl MemoryServer {
         Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<NoteTaskParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .note_task(
                 &author(&parts),
                 &params.project,
@@ -553,7 +575,7 @@ impl MemoryServer {
         Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<AnswerTaskParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .answer_task(
                 &author(&parts),
                 &params.project,
@@ -575,7 +597,7 @@ impl MemoryServer {
         Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<ListParams>,
     ) -> Result<String, String> {
-        self.store
+        self.scoped(&parts)?
             .close_task_list(&author(&parts), &params.project, &params.list)
             .await
             .map_err(|e| e.public_message())
@@ -590,10 +612,11 @@ impl MemoryServer {
     )]
     async fn skill_search(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<SkillSearchParams>,
     ) -> Result<String, String> {
         let hits = self
-            .store
+            .scoped(&parts)?
             .search_skills(&params.query, params.project.as_deref(), None)
             .await
             .map_err(|e| e.public_message())?;
@@ -613,10 +636,11 @@ impl MemoryServer {
     )]
     async fn read_skill(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(params): Parameters<ReadSkillParams>,
     ) -> Result<String, String> {
         let skill = self
-            .store
+            .scoped(&parts)?
             .read_skill(&params.name, params.project.as_deref(), true)
             .await
             .map_err(|e| e.public_message())?;
@@ -652,7 +676,7 @@ impl MemoryServer {
         Parameters(request): Parameters<SaveSkill>,
     ) -> Result<String, String> {
         let (skill, changed) = self
-            .store
+            .scoped(&parts)?
             .save_skill(&author(&parts), request)
             .await
             .map_err(|e| e.public_message())?;

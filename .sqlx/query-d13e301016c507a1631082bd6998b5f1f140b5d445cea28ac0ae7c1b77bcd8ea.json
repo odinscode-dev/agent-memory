@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update sessions set discarded_at = coalesce(discarded_at, now())\n             where tenant_id = $2 and id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d13e301016c507a1631082bd6998b5f1f140b5d445cea28ac0ae7c1b77bcd8ea"
+}

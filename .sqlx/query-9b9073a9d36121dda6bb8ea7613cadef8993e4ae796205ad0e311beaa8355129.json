@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update sessions set condensed_at = now(), condensed_bytes = $2,\n                 client = coalesce(client, $3),\n                 transcript_bytes = greatest(transcript_bytes, $4)\n             where tenant_id = $5 and id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9b9073a9d36121dda6bb8ea7613cadef8993e4ae796205ad0e311beaa8355129"
+}

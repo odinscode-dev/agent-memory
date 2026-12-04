@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into relations (from_id, to_id, kind, tenant_id) values ($1, $2, $3, $4)\n                 on conflict do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2416e138df71ae8f33ed594c8a24b4c8ce1edb2404af09ac01d516d6b613330b"
+}

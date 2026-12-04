@@ -19,20 +19,23 @@ impl Store {
         let failed = self.waiting_tasks("failed", Some(project)).await?;
         let active = self.active_tasks(Some(project)).await?;
 
+        let tenant = self.tenant()?;
         let kinds: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "select e.kind, count(*) from entries e
-             where e.project = $1 and {CURRENT_ENTRY}
+             where e.tenant_id = $2 and e.project = $1 and {CURRENT_ENTRY}
              group by e.kind order by e.kind"
         )))
         .bind(project)
+        .bind(tenant)
         .fetch_all(&self.pool)
         .await?;
         let expiring: i64 = sqlx::query_scalar(
             "select count(*) from entries
-             where project = $1 and kind not in ('session', 'state')
+             where tenant_id = $2 and project = $1 and kind not in ('session', 'state')
                and valid_until > now() and valid_until <= now() + interval '7 days'",
         )
         .bind(project)
+        .bind(tenant)
         .fetch_one(&self.pool)
         .await?;
         let entries = EntryCounts {
@@ -43,13 +46,17 @@ impl Store {
 
         let (done, total, open_lists, closed_lists): (i64, i64, i64, i64) = sqlx::query_as(
             "select (select count(*) from tasks t join task_lists l on l.id = t.list_id
-                     where l.project = $1 and l.status = 'open' and t.status = 'done'),
+                     where l.tenant_id = $2 and l.project = $1 and l.status = 'open'
+                       and t.status = 'done'),
                     (select count(*) from tasks t join task_lists l on l.id = t.list_id
-                     where l.project = $1 and l.status = 'open'),
-                    (select count(*) from task_lists where project = $1 and status = 'open'),
-                    (select count(*) from task_lists where project = $1 and status = 'closed')",
+                     where l.tenant_id = $2 and l.project = $1 and l.status = 'open'),
+                    (select count(*) from task_lists
+                     where tenant_id = $2 and project = $1 and status = 'open'),
+                    (select count(*) from task_lists
+                     where tenant_id = $2 and project = $1 and status = 'closed')",
         )
         .bind(project)
+        .bind(tenant)
         .fetch_one(&self.pool)
         .await?;
         let tasks = TaskTotals {
@@ -65,10 +72,11 @@ impl Store {
                 let worked: i64 = sqlx::query_scalar(
                     "select coalesce(sum(t.worked_seconds), 0)::bigint
                      from tasks t join task_lists l on l.id = t.list_id
-                     where l.project = $1 and l.name = $2",
+                     where l.tenant_id = $3 and l.project = $1 and l.name = $2",
                 )
                 .bind(project)
                 .bind(&list.name)
+                .bind(tenant)
                 .fetch_one(&self.pool)
                 .await?;
                 let next = self.next_takeable(project, &list.name).await?;
@@ -83,17 +91,19 @@ impl Store {
 
         let (own, global): (i64, i64) = sqlx::query_as(
             "select count(*) filter (where project = $1), count(*) filter (where project is null)
-             from skills where removed_at is null",
+             from skills where tenant_id = $2 and removed_at is null",
         )
         .bind(project)
+        .bind(tenant)
         .fetch_one(&self.pool)
         .await?;
         let latest: Option<(String, i32, DateTime<Utc>)> = sqlx::query_as(
             "select name, version, updated_at from skills
-             where removed_at is null and (project = $1 or project is null)
+             where tenant_id = $2 and removed_at is null and (project = $1 or project is null)
              order by updated_at desc limit 1",
         )
         .bind(project)
+        .bind(tenant)
         .fetch_optional(&self.pool)
         .await?;
         let skills = SkillCounts {
@@ -110,9 +120,10 @@ impl Store {
             "select count(*),
                     count(*) filter (where ended_at is null
                                      and started_at >= now() - interval '12 hours')
-             from sessions where project = $1",
+             from sessions where tenant_id = $2 and project = $1",
         )
         .bind(project)
+        .bind(tenant)
         .fetch_one(&self.pool)
         .await?;
         let sessions = SessionCounts {

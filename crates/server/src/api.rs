@@ -11,11 +11,12 @@ use agent_memory_core::tasks::{
 };
 use agent_memory_core::{
     ClaimRequest, ClientInfo, CondensedRequest, Entry, EntryFilter, EntryListing, EntrySummary,
-    EntryVersion, ErrorBody, Kind, PendingSession, RelationChange, RememberRequest, SearchHit,
-    SearchProbe, SearchRequest, SessionEvent, SessionInfo, StateRequest,
+    EntryVersion, ErrorBody, Kind, PendingSession, RelationChange, RememberRequest, Role,
+    SearchHit, SearchProbe, SearchRequest, SessionEvent, SessionInfo, StateRequest,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -25,15 +26,27 @@ use serde::{Deserialize, Serialize};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::store::{Store, StoreError};
+use crate::store::{Caller, Store, StoreError};
 use crate::{condense, mcp, web};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_GRAPH_BYTES: usize = 64 * 1024 * 1024;
 
-/// Name of the authenticated client, available to every protected handler.
-#[derive(Debug, Clone)]
-pub struct ClientName(pub String);
+/// The store bound to the caller's tenant. Every protected handler that reads or writes data
+/// takes it, so that no handler can reach another tenant's data.
+pub struct Scoped(pub Store);
+
+impl FromRequestParts<Store> for Scoped {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, store: &Store) -> Result<Self, ApiError> {
+        let caller = parts
+            .extensions
+            .get::<Caller>()
+            .ok_or(ApiError::Unauthorized)?;
+        Ok(Scoped(store.in_tenant(caller.tenant)))
+    }
+}
 
 /// The assembled HTTP application.
 pub struct App {
@@ -62,8 +75,6 @@ pub fn app(store: Store, allowed_hosts: Vec<String>, web_dir: Option<&std::path:
         .route("/catalog/{project}", get(browse_entries))
         .route("/versions/{*path}", get(entry_versions))
         .route("/session-history/{project}", get(session_history))
-        .route("/admin/clients", get(clients))
-        .route("/admin/probe", get(search_probe))
         .route("/relations", post(relate).delete(unrelate))
         .route("/entries", put(remember).get(list_entries))
         .route("/entries/{*path}", get(read).delete(forget))
@@ -138,6 +149,15 @@ pub fn app(store: Store, allowed_hosts: Vec<String>, web_dir: Option<&std::path:
         .route("/next-task/{project}", post(next_task))
         .route("/stop-check/{project}", get(stop_check))
         .route_service("/mcp", mcp_service)
+        .merge(
+            Router::new()
+                .route("/admin/clients", get(clients).post(add_client))
+                .route("/admin/clients/{name}", delete(remove_client))
+                .route("/admin/tenants", get(tenants).post(add_tenant))
+                .route("/admin/tenants/{name}", delete(remove_tenant))
+                .route("/admin/probe", get(search_probe))
+                .route_layer(middleware::from_fn(require_admin)),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES));
     // Graph files of large repositories are several megabytes.
     let large = Router::new()
@@ -193,41 +213,50 @@ async fn require_client(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::trim);
-    let name = match bearer {
+    let caller = match bearer {
         Some(token) => store.authenticate(token).await?,
         None => {
             let session = web::session_cookie(request.headers()).ok_or(ApiError::Unauthorized)?;
-            let name = store.session_client(session).await?;
-            if name.is_some()
+            let caller = store.session_caller(session).await?;
+            if caller.is_some()
                 && web::needs_csrf_header(request.method())
                 && request.headers().get(web::CSRF_HEADER).is_none()
             {
                 return Err(ApiError::Forbidden);
             }
-            name
+            caller
         }
     }
     .ok_or(ApiError::Unauthorized)?;
-    request.extensions_mut().insert(ClientName(name));
+    request.extensions_mut().insert(caller);
     Ok(next.run(request).await)
 }
 
-async fn me(Extension(client): Extension<ClientName>) -> Json<web::Me> {
-    Json(web::Me { client: client.0 })
+/// Lets only admins through.
+async fn require_admin(
+    Extension(caller): Extension<Caller>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if !caller.is_admin() {
+        return Err(ApiError::AdminOnly);
+    }
+    Ok(next.run(request).await)
+}
+
+async fn me(Extension(caller): Extension<Caller>) -> Json<web::Me> {
+    Json(web::Me::from(&caller))
 }
 
 async fn remember(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Json(request): Json<RememberRequest>,
 ) -> Result<Json<Entry>, ApiError> {
-    Ok(Json(store.remember(&client.0, request).await?))
+    Ok(Json(store.remember(&client.client, request).await?))
 }
 
-async fn read(
-    State(store): State<Store>,
-    Path(path): Path<String>,
-) -> Result<Json<Entry>, ApiError> {
+async fn read(Scoped(store): Scoped, Path(path): Path<String>) -> Result<Json<Entry>, ApiError> {
     let entry = store
         .read(&path)
         .await?
@@ -236,24 +265,21 @@ async fn read(
 }
 
 async fn forget(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(path): Path<String>,
 ) -> Result<Json<Entry>, ApiError> {
-    Ok(Json(store.forget(&client.0, &path).await?))
+    Ok(Json(store.forget(&client.client, &path).await?))
 }
 
 async fn search(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(request): Query<SearchRequest>,
 ) -> Result<Json<Vec<SearchHit>>, ApiError> {
     Ok(Json(store.search(&request).await?))
 }
 
-async fn context(
-    State(store): State<Store>,
-    Path(project): Path<String>,
-) -> Result<Response, ApiError> {
+async fn context(Scoped(store): Scoped, Path(project): Path<String>) -> Result<Response, ApiError> {
     let text = store.context(&project).await?;
     Ok((
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
@@ -263,7 +289,7 @@ async fn context(
 }
 
 async fn get_state(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
 ) -> Result<Json<Entry>, ApiError> {
     let state = store
@@ -274,22 +300,24 @@ async fn get_state(
 }
 
 async fn set_state(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(project): Path<String>,
     Json(request): Json<StateRequest>,
 ) -> Result<Json<Entry>, ApiError> {
     Ok(Json(
-        store.set_state(&client.0, &project, &request.text).await?,
+        store
+            .set_state(&client.client, &project, &request.text)
+            .await?,
     ))
 }
 
 async fn session(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Json(event): Json<SessionEvent>,
 ) -> Result<StatusCode, ApiError> {
-    store.record_session(&client.0, &event).await?;
+    store.record_session(&client.client, &event).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -299,7 +327,7 @@ struct ProjectParams {
 }
 
 async fn pending_sessions(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(params): Query<ProjectParams>,
 ) -> Result<Json<Vec<PendingSession>>, ApiError> {
     Ok(Json(store.pending_sessions(&params.project).await?))
@@ -312,7 +340,7 @@ struct ConfirmParams {
 }
 
 async fn delete_project(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<ConfirmParams>,
 ) -> Result<Json<agent_memory_core::DeletedProject>, ApiError> {
@@ -320,7 +348,7 @@ async fn delete_project(
 }
 
 async fn claim_session(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(id): Path<String>,
     Json(request): Json<ClaimRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -329,7 +357,7 @@ async fn claim_session(
 }
 
 async fn release_session(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(id): Path<String>,
     Json(request): Json<ClaimRequest>,
 ) -> Result<StatusCode, ApiError> {
@@ -338,19 +366,19 @@ async fn release_session(
 }
 
 async fn mark_condensed(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(id): Path<String>,
     Json(request): Json<CondensedRequest>,
 ) -> Result<StatusCode, ApiError> {
     store
-        .mark_condensed(&client.0, &id, request.bytes, request.transcript_bytes)
+        .mark_condensed(&client.client, &id, request.bytes, request.transcript_bytes)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn discard_session(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     store.discard_session(&id).await?;
@@ -365,7 +393,7 @@ struct BrowseParams {
 }
 
 async fn browse_entries(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<BrowseParams>,
 ) -> Result<Json<Vec<EntryListing>>, ApiError> {
@@ -377,7 +405,7 @@ async fn browse_entries(
 }
 
 async fn session_history(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
 ) -> Result<Json<Vec<SessionInfo>>, ApiError> {
     Ok(Json(store.session_history(&project).await?))
@@ -387,6 +415,97 @@ async fn clients(State(store): State<Store>) -> Result<Json<Vec<ClientInfo>>, Ap
     Ok(Json(store.clients().await?))
 }
 
+#[derive(Debug, Serialize)]
+struct TenantInfo {
+    name: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    clients: i64,
+}
+
+async fn tenants(State(store): State<Store>) -> Result<Json<Vec<TenantInfo>>, ApiError> {
+    let tenants = store.list_tenants().await?;
+    Ok(Json(
+        tenants
+            .into_iter()
+            .map(|tenant| TenantInfo {
+                name: tenant.name,
+                created_at: tenant.created_at,
+                clients: tenant.clients,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct NewTenant {
+    name: String,
+}
+
+async fn add_tenant(
+    State(store): State<Store>,
+    Json(request): Json<NewTenant>,
+) -> Result<StatusCode, ApiError> {
+    store.create_tenant(request.name.trim()).await?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn remove_tenant(
+    State(store): State<Store>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    store.remove_tenant(&name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct NewClient {
+    name: String,
+    tenant: String,
+    role: Role,
+}
+
+/// A new client with its token, which is shown this once and never again.
+#[derive(Debug, Serialize)]
+struct CreatedClient {
+    name: String,
+    tenant: String,
+    role: Role,
+    token: String,
+}
+
+async fn add_client(
+    State(store): State<Store>,
+    Json(request): Json<NewClient>,
+) -> Result<(StatusCode, Json<CreatedClient>), ApiError> {
+    let name = request.name.trim().to_owned();
+    let token = store
+        .create_client(&name, &request.tenant, request.role)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedClient {
+            name,
+            tenant: request.tenant,
+            role: request.role,
+            token,
+        }),
+    ))
+}
+
+async fn remove_client(
+    State(store): State<Store>,
+    Extension(caller): Extension<Caller>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    if name == caller.client {
+        return Err(StoreError::Conflict("a client cannot remove itself".into()).into());
+    }
+    if !store.remove_client(&name).await? {
+        return Err(StoreError::NotFound(format!("client `{name}`")).into());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Debug, Deserialize)]
 struct ProbeParams {
     project: String,
@@ -394,7 +513,7 @@ struct ProbeParams {
 }
 
 async fn search_probe(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(params): Query<ProbeParams>,
 ) -> Result<Json<SearchProbe>, ApiError> {
     Ok(Json(
@@ -403,14 +522,14 @@ async fn search_probe(
 }
 
 async fn entry_versions(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(path): Path<String>,
 ) -> Result<Json<Vec<EntryVersion>>, ApiError> {
     Ok(Json(store.entry_versions(&path).await?))
 }
 
 async fn relate(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Json(change): Json<RelationChange>,
 ) -> Result<StatusCode, ApiError> {
     store.relate(&change).await?;
@@ -418,7 +537,7 @@ async fn relate(
 }
 
 async fn unrelate(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Json(change): Json<RelationChange>,
 ) -> Result<StatusCode, ApiError> {
     store.unrelate(&change).await?;
@@ -426,20 +545,20 @@ async fn unrelate(
 }
 
 async fn update_task_list(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path((project, name)): Path<(String, String)>,
     Json(update): Json<UpdateTaskList>,
 ) -> Result<Json<TaskListDetail>, ApiError> {
     Ok(Json(
         store
-            .update_task_list(&client.0, &project, &name, update)
+            .update_task_list(&client.client, &project, &name, update)
             .await?,
     ))
 }
 
 async fn list_entries(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(params): Query<ProjectParams>,
 ) -> Result<Json<Vec<EntrySummary>>, ApiError> {
     Ok(Json(store.list_entries(&params.project).await?))
@@ -452,20 +571,20 @@ struct UploadParams {
 }
 
 async fn upload_graph(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(project): Path<String>,
     Query(params): Query<UploadParams>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<GraphStatus>), ApiError> {
     let status = store
-        .upload_graph(&client.0, &project, &body, params.commit)
+        .upload_graph(&client.client, &project, &body, params.commit)
         .await?;
     Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
 async fn graph_status(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
 ) -> Result<Json<GraphStatus>, ApiError> {
     let status = store
@@ -476,7 +595,7 @@ async fn graph_status(
 }
 
 async fn index_graph(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
 ) -> Result<(StatusCode, Json<GraphStatus>), ApiError> {
     Ok((StatusCode::ACCEPTED, Json(store.index_now(&project).await?)))
@@ -489,7 +608,7 @@ struct CodeSearchParams {
 }
 
 async fn code_search(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<CodeSearchParams>,
 ) -> Result<Json<Vec<CodeHit>>, ApiError> {
@@ -509,7 +628,7 @@ struct NeighborParams {
 }
 
 async fn code_neighbors(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<NeighborParams>,
 ) -> Result<Json<Neighbors>, ApiError> {
@@ -526,7 +645,7 @@ struct CodePathParams {
 }
 
 async fn code_path(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<CodePathParams>,
 ) -> Result<Json<CodePath>, ApiError> {
@@ -542,7 +661,7 @@ struct ImpactParams {
 }
 
 async fn code_impact(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<ImpactParams>,
 ) -> Result<Json<Impact>, ApiError> {
@@ -562,7 +681,7 @@ struct MapParams {
 }
 
 async fn code_map(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<MapParams>,
 ) -> Result<Json<GraphMap>, ApiError> {
@@ -587,7 +706,7 @@ struct FileParams {
 }
 
 async fn code_file(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<FileParams>,
 ) -> Result<Json<FileContext>, ApiError> {
@@ -601,7 +720,7 @@ struct SkillScope {
 }
 
 async fn list_skills(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(params): Query<SkillScope>,
 ) -> Result<Json<Vec<SkillSummary>>, ApiError> {
     Ok(Json(store.list_skills(params.project.as_deref()).await?))
@@ -617,7 +736,7 @@ struct SkillSearchParams {
 }
 
 async fn search_skills(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(params): Query<SkillSearchParams>,
 ) -> Result<Json<Vec<SkillSummary>>, ApiError> {
     Ok(Json(
@@ -628,11 +747,11 @@ async fn search_skills(
 }
 
 async fn save_skill(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Json(request): Json<SaveSkill>,
 ) -> Result<Json<SavedSkill>, ApiError> {
-    let (skill, changed) = store.save_skill(&client.0, request).await?;
+    let (skill, changed) = store.save_skill(&client.client, request).await?;
     Ok(Json(SavedSkill { skill, changed }))
 }
 
@@ -652,7 +771,7 @@ impl SkillPath {
 }
 
 async fn skill_versions(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(path): Path<SkillPath>,
 ) -> Result<Json<Vec<SkillVersion>>, ApiError> {
     Ok(Json(
@@ -663,7 +782,7 @@ async fn skill_versions(
 }
 
 async fn read_skill_version(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(path): Path<SkillPath>,
 ) -> Result<Json<Skill>, ApiError> {
     Ok(Json(
@@ -674,13 +793,13 @@ async fn read_skill_version(
 }
 
 async fn restore_skill(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(path): Path<SkillPath>,
 ) -> Result<Json<SavedSkill>, ApiError> {
     let (skill, changed) = store
         .restore_skill(
-            &client.0,
+            &client.client,
             &path.name,
             path.project.as_deref(),
             path.version()?,
@@ -690,21 +809,21 @@ async fn restore_skill(
 }
 
 async fn read_global_skill(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(name): Path<String>,
 ) -> Result<Json<Skill>, ApiError> {
     Ok(Json(store.read_skill(&name, None, false).await?))
 }
 
 async fn read_project_skill(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path((project, name)): Path<(String, String)>,
 ) -> Result<Json<Skill>, ApiError> {
     Ok(Json(store.read_skill(&name, Some(&project), false).await?))
 }
 
 async fn remove_global_skill(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     store.remove_skill(&name, None).await?;
@@ -712,7 +831,7 @@ async fn remove_global_skill(
 }
 
 async fn remove_project_skill(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path((project, name)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     store.remove_skill(&name, Some(&project)).await?;
@@ -726,7 +845,7 @@ struct ListsParams {
 }
 
 async fn task_lists(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<ListsParams>,
 ) -> Result<Json<Vec<TaskListSummary>>, ApiError> {
@@ -734,31 +853,33 @@ async fn task_lists(
 }
 
 async fn create_task_list(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(project): Path<String>,
     Json(mut request): Json<CreateTaskList>,
 ) -> Result<(StatusCode, Json<TaskListDetail>), ApiError> {
     request.project = project;
-    let detail = store.create_task_list(&client.0, request).await?;
+    let detail = store.create_task_list(&client.client, request).await?;
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
 async fn task_list(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path((project, name)): Path<(String, String)>,
 ) -> Result<Json<TaskListDetail>, ApiError> {
     Ok(Json(store.task_list(&project, &name).await?))
 }
 
 async fn add_tasks(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path((project, name)): Path<(String, String)>,
     Json(tasks): Json<Vec<NewTask>>,
 ) -> Result<Json<TaskListDetail>, ApiError> {
     Ok(Json(
-        store.add_tasks(&client.0, &project, &name, tasks).await?,
+        store
+            .add_tasks(&client.client, &project, &name, tasks)
+            .await?,
     ))
 }
 
@@ -771,15 +892,15 @@ struct NextTaskBody {
 }
 
 async fn next_task(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(project): Path<String>,
     Json(body): Json<NextTaskBody>,
 ) -> Result<Json<NextTask>, ApiError> {
     Ok(Json(
         store
             .next_task(
-                &client.0,
+                &client.client,
                 &project,
                 body.list.as_deref(),
                 body.session.as_deref(),
@@ -797,15 +918,15 @@ struct FinishBody {
 }
 
 async fn finish_task(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path((project, name, reference)): Path<(String, String, String)>,
     Json(body): Json<FinishBody>,
 ) -> Result<Json<Task>, ApiError> {
     Ok(Json(
         store
             .finish_task(
-                &client.0,
+                &client.client,
                 &project,
                 &name,
                 &reference,
@@ -822,14 +943,14 @@ struct AnswerBody {
 }
 
 async fn answer_task(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path((project, name, reference)): Path<(String, String, String)>,
     Json(body): Json<AnswerBody>,
 ) -> Result<Json<Task>, ApiError> {
     Ok(Json(
         store
-            .answer_task(&client.0, &project, &name, &reference, &body.answer)
+            .answer_task(&client.client, &project, &name, &reference, &body.answer)
             .await?,
     ))
 }
@@ -842,14 +963,14 @@ struct NoteBody {
 }
 
 async fn note_task(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path((project, name)): Path<(String, String)>,
     Json(body): Json<NoteBody>,
 ) -> Result<StatusCode, ApiError> {
     store
         .note_task(
-            &client.0,
+            &client.client,
             &project,
             &name,
             body.reference.as_deref(),
@@ -865,11 +986,13 @@ struct Report {
 }
 
 async fn close_task_list(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path((project, name)): Path<(String, String)>,
 ) -> Result<Json<Report>, ApiError> {
-    let report = store.close_task_list(&client.0, &project, &name).await?;
+    let report = store
+        .close_task_list(&client.client, &project, &name)
+        .await?;
     Ok(Json(Report { report }))
 }
 
@@ -879,7 +1002,7 @@ struct StopParams {
 }
 
 async fn stop_check(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(project): Path<String>,
     Query(params): Query<StopParams>,
 ) -> Result<Json<StopCheck>, ApiError> {
@@ -892,6 +1015,8 @@ pub enum ApiError {
     Unauthorized,
     #[error("browser requests that change something need the `x-agent-memory` header")]
     Forbidden,
+    #[error("only admins may do this")]
+    AdminOnly,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -900,7 +1025,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match &self {
             ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden => StatusCode::FORBIDDEN,
+            ApiError::Forbidden | ApiError::AdminOnly => StatusCode::FORBIDDEN,
             ApiError::Store(StoreError::InvalidPath(_) | StoreError::Invalid(_)) => {
                 StatusCode::BAD_REQUEST
             }
@@ -908,7 +1033,9 @@ impl IntoResponse for ApiError {
             ApiError::Store(StoreError::Forbidden(_)) => StatusCode::FORBIDDEN,
             ApiError::Store(StoreError::Conflict(_)) => StatusCode::CONFLICT,
             ApiError::Store(StoreError::Embed(_)) => StatusCode::BAD_GATEWAY,
-            ApiError::Store(StoreError::Database(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+            ApiError::Store(StoreError::Database(_) | StoreError::NoTenant) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
         let message = match &self {
             ApiError::Store(error) => error.public_message(),

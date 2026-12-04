@@ -6,6 +6,10 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::embed::Embedder;
+use crate::store::INITIAL_TENANT;
+use agent_memory_core::Role;
+
+mod isolation;
 
 struct TestApp {
     router: Router,
@@ -15,8 +19,11 @@ struct TestApp {
 
 impl TestApp {
     async fn new(pool: PgPool) -> Self {
-        let store = Store::new(pool, Embedder::hashing());
-        let token = store.create_client("tester").await.unwrap();
+        let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
+        let token = store
+            .create_client("tester", "odin", Role::Admin)
+            .await
+            .unwrap();
         TestApp {
             router: app(store.clone(), vec![], None).router,
             token,
@@ -342,7 +349,11 @@ async fn a_session_belongs_to_the_client_that_recorded_it(pool: PgPool) {
     let (status, _) = app.authed("POST", "/sessions", Some(start)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    let other = app.store.create_client("other").await.unwrap();
+    let other = app
+        .store
+        .create_client("other", "odin", Role::Admin)
+        .await
+        .unwrap();
     let takeover = json!({"session_id": "s1", "project": "elsewhere", "agent": "evil",
                           "event": "start", "transcript_path": "/etc/hostname"});
     let (status, body) = app
@@ -639,7 +650,7 @@ async fn web_application_is_served_for_unclaimed_paths(pool: PgPool) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), "<app-root></app-root>").unwrap();
     std::fs::write(dir.join("main.js"), "console.log(1)").unwrap();
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let router = app(store, vec![], Some(&dir)).router;
 
     let (status, _, body) = raw(&router, "GET", "/", &[], None).await;
@@ -666,6 +677,7 @@ async fn web_application_is_served_for_unclaimed_paths(pool: PgPool) {
         "/projects/app/search-probe",
         "/search-probe",
         "/clients",
+        "/administration",
     ] {
         let (_, _, body) = raw(&router, "GET", page, &[], None).await;
         assert_eq!(
@@ -993,6 +1005,751 @@ async fn condense_requests_over_http(pool: PgPool) {
             "GET",
             "/condense/requests/0192d4c2-0000-7000-8000-000000000000",
             None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A second tenant with a member client; returns the tenant's store and the client's token.
+async fn guest(app: &TestApp) -> (Store, String) {
+    let tenant = app.store.create_tenant("guest").await.unwrap();
+    let token = app
+        .store
+        .create_client("guest-laptop", "guest", Role::Member)
+        .await
+        .unwrap();
+    (app.store.in_tenant(tenant), token)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tenant_and_role_come_from_the_token(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (guest_store, guest_token) = guest(&app).await;
+
+    let (status, body) = app.call("GET", "/auth/me", None, Some(&guest_token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["client"], "guest-laptop");
+    assert_eq!(me["tenant"], "guest");
+    assert_eq!(me["role"], "member");
+    let (_, body) = app.authed("GET", "/auth/me", None).await;
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["tenant"], "odin");
+    assert_eq!(me["role"], "admin");
+
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/entries",
+            Some(json!({"path": "app/facts/db", "kind": "fact", "summary": "Guest fact"})),
+            Some(&guest_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored = guest_store.read("app/facts/db").await.unwrap().unwrap();
+    assert_eq!(stored.author, "guest-laptop");
+    assert!(app.store.read("app/facts/db").await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admin_views_are_for_admins_only(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (_, guest_token) = guest(&app).await;
+    for uri in [
+        "/admin/clients",
+        "/admin/tenants",
+        "/admin/probe?project=app&query=x",
+    ] {
+        let (status, body) = app.call("GET", uri, None, Some(&guest_token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        let (status, body) = app.authed("GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    for (method, uri, body) in [
+        ("POST", "/admin/tenants", Some(json!({"name": "intruder"}))),
+        ("DELETE", "/admin/tenants/odin", None),
+        (
+            "POST",
+            "/admin/clients",
+            Some(json!({"name": "sneaky", "tenant": "odin", "role": "admin"})),
+        ),
+        ("DELETE", "/admin/clients/tester", None),
+    ] {
+        let (status, response) = app.call(method, uri, body, Some(&guest_token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {response}");
+    }
+    assert_eq!(app.store.list_tenants().await.unwrap().len(), 2);
+    assert_eq!(app.store.list_clients().await.unwrap().len(), 2);
+    let (_, body) = app.authed("GET", "/admin/clients", None).await;
+    let clients: Value = serde_json::from_str(&body).unwrap();
+    let guest = clients
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "guest-laptop")
+        .unwrap();
+    assert_eq!(guest["tenant"], "guest");
+    assert_eq!(guest["role"], "member");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tokens_without_a_tenant_are_refused(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (_, guest_token) = guest(&app).await;
+
+    // A tenant cannot go away while it has clients, and no client exists without a tenant.
+    assert!(matches!(
+        app.store.remove_tenant("guest").await,
+        Err(StoreError::Conflict(_))
+    ));
+    let orphan = sqlx::query(
+        "insert into clients (id, name, token_hash, tenant_id) values ($1, 'orphan', $2, null)",
+    )
+    .bind(uuid::Uuid::now_v7())
+    .bind(crate::store::hash_token("am_orphan"))
+    .execute(app.store.pool())
+    .await;
+    assert!(orphan.is_err());
+    assert!(matches!(
+        app.store
+            .create_client("lost", "nobody", Role::Member)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    assert!(app.store.remove_client("guest-laptop").await.unwrap());
+    for (method, uri) in [("GET", "/auth/me"), ("GET", "/projects"), ("POST", "/mcp")] {
+        let (status, _) = app.call(method, uri, None, Some(&guest_token)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    app.store.remove_tenant("guest").await.unwrap();
+    assert!(
+        !app.store
+            .list_tenants()
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "guest")
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_browser_session_carries_tenant_and_role(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (_, guest_token) = guest(&app).await;
+    let csrf = ("x-agent-memory", "1");
+    let (status, headers, body) = raw(
+        &app.router,
+        "POST",
+        "/auth/login",
+        &[csrf],
+        Some(json!({ "token": guest_token })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["tenant"], "guest");
+    let set_cookie = headers["set-cookie"].to_str().unwrap().to_owned();
+    let cookie = set_cookie.split(';').next().unwrap().to_owned();
+    let with_cookie = ("cookie", cookie.as_str());
+
+    let (_, _, body) = raw(&app.router, "GET", "/auth/me", &[with_cookie], None).await;
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["tenant"], "guest");
+    assert_eq!(me["role"], "member");
+    let (status, _, _) = raw(&app.router, "GET", "/admin/clients", &[with_cookie], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// Fills the tenant of `app.token` with an entry, a relation, a working state, a session and a
+/// condense request in project `app`, and returns the id of the condense request.
+async fn fill_first_tenant(app: &TestApp) -> String {
+    for (path, summary) in [
+        ("app/decisions/db", "Postgres as the database"),
+        ("app/decisions/cache", "Redis as the cache"),
+    ] {
+        let (status, body) = app
+            .authed(
+                "PUT",
+                "/entries",
+                Some(json!({"path": path, "kind": "decision", "summary": summary,
+                            "body": "secret detail"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let relation = json!({"from": "app/decisions/cache", "kind": "relates_to",
+                          "to": "app/decisions/db"});
+    let (status, _) = app.authed("POST", "/relations", Some(relation)).await;
+    assert!(status.is_success());
+    let (status, _) = app
+        .authed("PUT", "/state/app", Some(json!({"text": "# Secret plan"})))
+        .await;
+    assert!(status.is_success());
+    let session = json!({"session_id": "s-shared", "project": "app", "agent": "claude",
+                         "event": "end", "transcript_bytes": 10});
+    let (status, _) = app.authed("POST", "/sessions", Some(session)).await;
+    assert!(status.is_success());
+    let (status, body) = app
+        .authed(
+            "POST",
+            "/condense/requests",
+            Some(json!({"project": "app"})),
+        )
+        .await;
+    assert!(status.is_success(), "{body}");
+    serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn entries_and_sessions_of_another_tenant_stay_hidden(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let request = fill_first_tenant(&app).await;
+    let (guest_store, guest) = guest(&app).await;
+    let get = |uri: String| {
+        let app = &app;
+        let guest = guest.clone();
+        async move { app.call("GET", &uri, None, Some(&guest)).await }
+    };
+
+    // Reading by a guessed path or id says "not found", as if nothing were there.
+    for uri in [
+        "/entries/app/decisions/db",
+        "/versions/app/decisions/db",
+        "/state/app",
+        &format!("/condense/requests/{request}"),
+    ] {
+        let (status, body) = get(uri.to_owned()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+        assert!(!body.contains("secret"), "{uri}: {body}");
+    }
+    // Lists and searches come back empty.
+    for uri in [
+        "/search?query=Postgres",
+        "/search?query=Postgres&project=app",
+        "/entries?project=app",
+        "/catalog/app?status=all",
+        "/sessions?project=app",
+        "/session-history/app",
+        "/projects",
+        "/condense/requests",
+    ] {
+        let (status, body) = get(uri.to_owned()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(body, "[]", "{uri}");
+    }
+    let (status, body) = get("/context/app".to_owned()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("Nothing stored for this project yet"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("Postgres") && !body.contains("Secret plan"),
+        "{body}"
+    );
+    let (_, body) = get("/overview".to_owned()).await;
+    let overview: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(overview["projects"], json!([]));
+    assert_eq!(overview["today"]["new_entries"], 0);
+    assert_eq!(overview["condense"], json!([]));
+
+    // Changing the other tenant's entries, relations and sessions finds nothing to change.
+    let guest_call = |method: &'static str, uri: &'static str, body: Option<Value>| {
+        let app = &app;
+        let guest = guest.clone();
+        async move { app.call(method, uri, body, Some(&guest)).await }
+    };
+    let relation = json!({"from": "app/decisions/cache", "kind": "supersedes",
+                          "to": "app/decisions/db"});
+    for (method, uri, body) in [
+        ("DELETE", "/entries/app/decisions/db", None),
+        ("POST", "/relations", Some(relation.clone())),
+        ("DELETE", "/relations", Some(relation)),
+        (
+            "POST",
+            "/sessions/s-shared/claim",
+            Some(json!({"run": "r1"})),
+        ),
+        (
+            "POST",
+            "/sessions/s-shared/condensed",
+            Some(json!({"bytes": 10})),
+        ),
+        ("POST", "/sessions/s-shared/discard", None),
+        ("DELETE", "/project-data/app?confirm=app", None),
+    ] {
+        let (status, body) = guest_call(method, uri, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+    }
+    let report = format!("/condense/requests/{request}/status");
+    let (status, _) = app
+        .call(
+            "POST",
+            &report,
+            Some(json!({"status": "running"})),
+            Some(&guest),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A relation to another tenant's entry is refused when saving one's own entry.
+    let (status, body) = guest_call(
+        "PUT",
+        "/entries",
+        Some(
+            json!({"path": "app/decisions/mine", "kind": "decision", "summary": "Mine",
+                    "relations": [{"kind": "extends", "path": "app/decisions/db"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        guest_store
+            .read("app/decisions/mine")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The same session id reported by the guest is the guest's own session.
+    let session = json!({"session_id": "s-shared", "project": "app", "agent": "claude",
+                         "event": "start"});
+    let (status, body) = guest_call("POST", "/sessions", Some(session)).await;
+    assert!(status.is_success(), "{body}");
+
+    // Nothing of the first tenant changed.
+    let entry = app.store.read("app/decisions/db").await.unwrap().unwrap();
+    assert!(entry.valid_until.is_none());
+    assert_eq!(entry.relations.len(), 1);
+    let pending = app.store.pending_sessions("app").await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].condensed_at.is_none());
+    assert_eq!(guest_store.pending_sessions("app").await.unwrap().len(), 1);
+    let (_, body) = app.authed("GET", "/search?query=Postgres", None).await;
+    assert!(body.contains("app/decisions/db"), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn task_lists_skills_graphs_and_cockpit_stay_within_the_tenant(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (_, guest) = guest(&app).await;
+    let skill = |description: &str| {
+        json!({"name": "deploy", "files": [{"path": "SKILL.md",
+            "content": format!("---\nname: deploy\ndescription: {description}\n---\n# Deploy\n")}]})
+    };
+    let list = |title: &str| {
+        json!({"project": "app", "name": "tickets", "title": title,
+               "tasks": [{"ref": "T-1", "title": format!("{title} task")}]})
+    };
+    let graph = |label: &str| {
+        json!({"built_at_commit": label, "nodes": [{"id": format!("fn_{label}"),
+               "label": format!("{label}Handler"), "source_file": "src/main.rs"}], "links": []})
+    };
+    let (status, _) = app
+        .authed("POST", "/task-lists/app", Some(list("Odin")))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = app
+        .authed("PUT", "/skills", Some(skill("Odin deploys")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = app.authed("PUT", "/graphs/app", Some(graph("odin"))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, _) = app
+        .authed("POST", "/next-task/app", Some(json!({"session": "s1"})))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let call = |method: &'static str, uri: &'static str, body: Option<Value>| {
+        let app = &app;
+        let guest = guest.clone();
+        async move { app.call(method, uri, body, Some(&guest)).await }
+    };
+    // Before the guest has anything, the first tenant's work is invisible.
+    for (method, uri, body) in [
+        ("GET", "/task-lists/app/tickets", None),
+        (
+            "PATCH",
+            "/task-lists/app/tickets",
+            Some(json!({"title": "Taken over"})),
+        ),
+        (
+            "POST",
+            "/task-lists/app/tickets/tasks",
+            Some(json!([{"title": "x"}])),
+        ),
+        (
+            "POST",
+            "/task-lists/app/tickets/tasks/T-1/finish",
+            Some(json!({"session": "s1", "status": "done"})),
+        ),
+        (
+            "POST",
+            "/task-lists/app/tickets/tasks/T-1/answer",
+            Some(json!({"answer": "x"})),
+        ),
+        (
+            "POST",
+            "/task-lists/app/tickets/note",
+            Some(json!({"text": "x"})),
+        ),
+        ("POST", "/task-lists/app/tickets/close", None),
+        ("GET", "/skills/global/deploy", None),
+        ("GET", "/skills/global/deploy/versions", None),
+        ("DELETE", "/skills/global/deploy", None),
+        ("GET", "/graphs/app", None),
+        ("POST", "/graphs/app/index", None),
+        ("GET", "/graphs/app/search?query=odinHandler", None),
+        ("GET", "/graphs/app/file?path=src/main.rs", None),
+    ] {
+        let (status, body) = call(method, uri, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+    }
+    for uri in ["/task-lists/app", "/skills", "/skills/search?query=deploy"] {
+        let (status, body) = call("GET", uri, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"), "{uri}");
+    }
+    let (_, body) = call("POST", "/next-task/app", Some(json!({"session": "s1"}))).await;
+    assert!(!body.contains("T-1"), "{body}");
+    let (_, body) = call("GET", "/stop-check/app?session=s1", None).await;
+    assert!(!body.contains("T-1"), "{body}");
+    let (_, body) = call("GET", "/cockpit/app", None).await;
+    let cockpit: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(cockpit["tasks"]["open_lists"], 0, "{body}");
+    assert_eq!(cockpit["skills"]["global"], 0, "{body}");
+    assert_eq!(cockpit["graph"], Value::Null, "{body}");
+    assert_eq!(cockpit["active"], json!([]), "{body}");
+
+    // The guest can then use the same names side by side.
+    let (status, body) = call("POST", "/task-lists/app", Some(list("Guest"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = call("PUT", "/skills", Some(skill("Guest deploys"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call("PUT", "/graphs/app", Some(graph("guest"))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    for (token, title, description, commit) in [
+        (app.token.as_str(), "Odin", "Odin deploys", "odin"),
+        (guest.as_str(), "Guest", "Guest deploys", "guest"),
+    ] {
+        let get = |uri: &'static str| app.call("GET", uri, None, Some(token));
+        let (_, body) = get("/task-lists/app/tickets").await;
+        let detail: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(detail["summary"]["title"], title, "{body}");
+        let (_, body) = get("/skills/global/deploy").await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["description"],
+            description
+        );
+        let (_, body) = get("/graphs/app").await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["commit"],
+            commit
+        );
+        let (_, body) = get("/task-lists/app").await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let (_, body) = get("/cockpit/app").await;
+        let cockpit: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(cockpit["skills"]["global"], 1, "{body}");
+        assert_eq!(cockpit["tasks"]["open_lists"], 1, "{body}");
+    }
+    let (_, body) = call("GET", "/graphs/app/search?query=odinHandler", None).await;
+    assert!(!body.contains("fn_odin"), "{body}");
+}
+
+/// A minimal MCP client over Streamable HTTP for one token.
+struct McpClient<'a> {
+    app: &'a TestApp,
+    token: String,
+    session: String,
+    next_id: u64,
+}
+
+impl<'a> McpClient<'a> {
+    async fn post(
+        app: &TestApp,
+        token: &str,
+        session: Option<&str>,
+        message: Value,
+    ) -> (StatusCode, Option<String>, String) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("host", "localhost")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(session) = session {
+            request = request
+                .header("mcp-session-id", session)
+                .header("mcp-protocol-version", "2025-06-18");
+        }
+        let response = app
+            .router
+            .clone()
+            .oneshot(request.body(Body::from(message.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .map(|value| value.to_str().unwrap().to_owned());
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, session, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    /// The JSON-RPC message of a response, sent as plain JSON or as a server-sent event.
+    fn message(body: &str) -> Value {
+        let data = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .find(|data| !data.is_empty())
+            .unwrap_or(body);
+        serde_json::from_str(data).unwrap_or_else(|_| panic!("not JSON-RPC: {body}"))
+    }
+
+    async fn connect(app: &'a TestApp, token: &str) -> Self {
+        let (status, session, body) = Self::post(
+            app,
+            token,
+            None,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let session = session.expect("MCP session id");
+        let (status, _, body) = Self::post(
+            app,
+            token,
+            Some(&session),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .await;
+        assert!(status.is_success(), "{status}: {body}");
+        McpClient {
+            app,
+            token: token.to_owned(),
+            session,
+            next_id: 1,
+        }
+    }
+
+    /// Calls a tool and returns its text; panics if the call fails.
+    async fn call(&mut self, tool: &str, arguments: Value) -> String {
+        let (text, is_error) = self.try_call(tool, arguments.clone()).await;
+        assert!(!is_error, "{tool} {arguments} failed: {text}");
+        text
+    }
+
+    /// Calls a tool and returns its text and whether it reported an error.
+    async fn try_call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
+        self.next_id += 1;
+        let (status, _, body) = Self::post(
+            self.app,
+            &self.token,
+            Some(&self.session),
+            json!({"jsonrpc": "2.0", "id": self.next_id, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let message = Self::message(&body);
+        if let Some(error) = message.get("error") {
+            return (
+                error["message"].as_str().unwrap_or_default().to_owned(),
+                true,
+            );
+        }
+        let result = &message["result"];
+        let text = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (text, result["isError"].as_bool().unwrap_or(false))
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_tenants_work_over_mcp_in_the_same_project_without_seeing_each_other(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (_, guest_token) = guest(&app).await;
+    let mut odin = McpClient::connect(&app, &app.token).await;
+    let mut guest = McpClient::connect(&app, &guest_token).await;
+
+    for (client, who) in [(&mut odin, "odin"), (&mut guest, "guest")] {
+        client
+            .call(
+                "remember",
+                json!({"path": "app/decisions/database", "kind": "decision",
+                       "summary": format!("{who} picks the database"),
+                       "body": format!("Chosen by {who}.")}),
+            )
+            .await;
+        client
+            .call(
+                "set_state",
+                json!({"project": "app", "text": format!("{who} is working on the importer")}),
+            )
+            .await;
+        client
+            .call(
+                "save_skill",
+                json!({"project": "app", "name": "deploy", "files": [{"path": "SKILL.md",
+                       "content": format!("---\nname: deploy\ndescription: How {who} deploys\n---\n# Deploy for {who}\n")}]}),
+            )
+            .await;
+        client
+            .call(
+                "create_task_list",
+                json!({"project": "app", "name": "tickets", "title": format!("{who} tickets"),
+                       "tasks": [{"ref": "T-1", "title": format!("{who} task")}]}),
+            )
+            .await;
+    }
+
+    for (client, own, other) in [(&mut odin, "odin", "guest"), (&mut guest, "guest", "odin")] {
+        let views = [
+            client.call("context", json!({"project": "app"})).await,
+            client
+                .call("read", json!({"path": "app/decisions/database"}))
+                .await,
+            client
+                .call("search", json!({"query": "database", "project": "app"}))
+                .await,
+            client
+                .call("skill_search", json!({"query": "deploy", "project": "app"}))
+                .await,
+            client
+                .call("read_skill", json!({"name": "deploy", "project": "app"}))
+                .await,
+            client
+                .call(
+                    "task_list_status",
+                    json!({"project": "app", "list": "tickets"}),
+                )
+                .await,
+            client.call("task_lists", json!({"project": "app"})).await,
+            client
+                .call("next_task", json!({"project": "app", "list": "tickets"}))
+                .await,
+        ];
+        for view in &views {
+            assert!(!view.contains(other), "{own} sees {other}: {view}");
+        }
+        assert!(
+            views[0].contains(&format!("{own} is working on the importer")),
+            "{}",
+            views[0]
+        );
+        assert!(
+            views[1].contains(&format!("{own} picks the database")),
+            "{}",
+            views[1]
+        );
+        assert!(
+            views[4].contains(&format!("Deploy for {own}")),
+            "{}",
+            views[4]
+        );
+        assert!(views[7].contains(&format!("{own} task")), "{}", views[7]);
+    }
+
+    // Forgetting in one tenant leaves the other tenant's entry alone.
+    guest
+        .call("forget", json!({"path": "app/decisions/database"}))
+        .await;
+    let text = guest
+        .call("read", json!({"path": "app/decisions/database"}))
+        .await;
+    assert!(text.contains("valid until"), "{text}");
+    let text = odin
+        .call("read", json!({"path": "app/decisions/database"}))
+        .await;
+    assert!(!text.contains("valid until"), "{text}");
+    assert!(text.contains("odin picks the database"), "{text}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admins_manage_tenants_and_clients(pool: PgPool) {
+    let app = TestApp::new(pool).await;
+    let (status, body) = app
+        .authed("POST", "/admin/tenants", Some(json!({"name": "flatmate"})))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = app
+        .authed("POST", "/admin/tenants", Some(json!({"name": "flatmate"})))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "names are unique");
+
+    let (status, body) = app
+        .authed(
+            "POST",
+            "/admin/clients",
+            Some(json!({"name": "flatmate-laptop", "tenant": "flatmate", "role": "member"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["tenant"], "flatmate");
+    assert_eq!(created["role"], "member");
+    let token = created["token"].as_str().unwrap().to_owned();
+    let (status, body) = app.call("GET", "/auth/me", None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["tenant"], "flatmate");
+
+    // The token is never shown again.
+    let (_, body) = app.authed("GET", "/admin/clients", None).await;
+    assert!(!body.contains(&token));
+    let (_, body) = app.authed("GET", "/admin/tenants", None).await;
+    let tenants: Value = serde_json::from_str(&body).unwrap();
+    let flatmate = tenants
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "flatmate")
+        .unwrap();
+    assert_eq!(flatmate["clients"], 1);
+
+    // A tenant with clients stays; an admin cannot lock itself out.
+    let (status, _) = app.authed("DELETE", "/admin/tenants/flatmate", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = app.authed("DELETE", "/admin/clients/tester", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = app.authed("DELETE", "/admin/clients/nobody", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = app
+        .authed("DELETE", "/admin/clients/flatmate-laptop", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app.call("GET", "/auth/me", None, Some(&token)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = app.authed("DELETE", "/admin/tenants/flatmate", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app
+        .authed(
+            "POST",
+            "/admin/clients",
+            Some(json!({"name": "late", "tenant": "flatmate", "role": "member"})),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);

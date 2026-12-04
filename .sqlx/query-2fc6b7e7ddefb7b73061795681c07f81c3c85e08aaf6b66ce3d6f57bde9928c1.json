@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select path, kind, summary, updated_at from entries e\n             where project = $1\n               and kind in ('rule', 'decision', 'fact', 'note')\n               and (valid_until is null or valid_until > now())\n               and not exists (\n                   select 1 from relations r join entries s on s.id = r.from_id\n                       where r.to_id = e.id and r.kind = 'supersedes'\n                       and (s.valid_until is null or s.valid_until > now()))\n             order by updated_at desc\n             limit 500",
+  "query": "select path, kind, summary, updated_at from entries e\n             where tenant_id = $2 and project = $1\n               and kind in ('rule', 'decision', 'fact', 'note')\n               and (valid_until is null or valid_until > now())\n               and not exists (\n                   select 1 from relations r join entries s on s.id = r.from_id\n                       where r.to_id = e.id and r.kind = 'supersedes'\n                       and (s.valid_until is null or s.valid_until > now()))\n             order by updated_at desc\n             limit 500",
   "describe": {
     "columns": [
       {
@@ -50,7 +50,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -60,5 +61,5 @@
       false
     ]
   },
-  "hash": "f690cdf81270f0ff22de273157ff9850b89d331578740c510bd6ea8f8abf2249"
+  "hash": "2fc6b7e7ddefb7b73061795681c07f81c3c85e08aaf6b66ce3d6f57bde9928c1"
 }

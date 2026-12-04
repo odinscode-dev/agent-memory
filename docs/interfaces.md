@@ -2,7 +2,7 @@
 
 ## HTTP access
 
-Use a bearer credential with the API. The web interface uses a session cookie. Cookie-authenticated writes to protected routes also require the `x-agent-memory` header. The health endpoint, sign-in flow and web assets are public. MCP accepts loopback hosts by default. Configure additional hosts with `AGENT_MEMORY_ALLOWED_HOSTS`.
+Use a bearer credential with the API. The web interface uses a session cookie. Cookie-authenticated writes to protected routes also require the `x-agent-memory` header. The health endpoint, sign-in flow and web assets are public. Every other request works in the tenant of its client; paths and project names never cross tenants (see [Tenants and additional users](tenants.md)). MCP accepts loopback hosts by default. Configure additional hosts with `AGENT_MEMORY_ALLOWED_HOSTS`.
 
 ### Entries, projects and sessions
 
@@ -61,7 +61,7 @@ Use a bearer credential with the API. The web interface uses a session cookie. C
 | Method and route | Operation |
 | --- | --- |
 | `POST /auth/login`, `POST /auth/logout` | Sign in with a client token or sign out. Browser session cookie `am_session` lasts 30 days. |
-| `GET /auth/me` | Identify the signed-in client. |
+| `GET /auth/me` | Identify the signed-in client with its `tenant` and `role`. |
 | `GET /projects` | List projects with current entry counts, open lists and last activity. |
 | `GET /overview` | Get project state, open lists, pending sessions, questions, failed tasks and active tasks. |
 | `GET /cockpit/{project}` | Read a project dashboard with state, pending items, counts by kind, upcoming expiry, task times by list, skills, sessions, graph status and recent entries. |
@@ -71,7 +71,11 @@ Use a bearer credential with the API. The web interface uses a session cookie. C
 | `GET /catalog/{project}?kind=&status=` | Browse entries by kind and status. Status accepts `current` (default), `superseded`, `expired` or `all`. |
 | `GET /versions/{path}` | Read entry history, current version first. |
 | `GET /session-history/{project}` | Read the last 200 sessions and their condensation state. |
-| `GET /admin/clients` | List clients, creation time, last use and open browser sessions. |
+| `GET /admin/clients` | List clients of all tenants with tenant, role, creation time, last use and open browser sessions. Admins only, like every `/admin` route. |
+| `POST /admin/clients` | Create a client from `name`, `tenant` and `role`; the response carries its `token`, shown only this once. |
+| `DELETE /admin/clients/{name}` | Remove a client and its browser sessions. The calling client cannot remove itself. |
+| `GET /admin/tenants`, `POST /admin/tenants` | List tenants with their number of clients, or create one from `name`. |
+| `DELETE /admin/tenants/{name}` | Remove a tenant without clients and data; otherwise 409. |
 | `GET /admin/probe?project=&query=` | Inspect nearest current entries with raw cosine distances, keyword hits and the configured cutoff. |
 | `POST /relations`, `DELETE /relations` | Add or remove a typed relation with `from`, `kind` and `to` between existing entries. |
 

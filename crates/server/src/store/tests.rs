@@ -4,10 +4,12 @@ use agent_memory_core::{
 };
 use sqlx::PgPool;
 
+use agent_memory_core::Role;
+
 use super::*;
 
 fn store(pool: PgPool) -> Store {
-    Store::new(pool, Embedder::hashing())
+    Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT)
 }
 
 fn request(path: &str, kind: Kind, summary: &str, body: &str) -> RememberRequest {
@@ -387,14 +389,23 @@ async fn sessions_record_start_and_end(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn clients_authenticate_with_their_token_only(pool: PgPool) {
     let store = store(pool);
-    let token = store.create_client("laptop").await.unwrap();
+    let token = store
+        .create_client("laptop", "odin", Role::Admin)
+        .await
+        .unwrap();
     assert!(token.starts_with("am_"));
-    assert!(store.create_client("laptop").await.is_err());
-
-    assert_eq!(
-        store.authenticate(&token).await.unwrap(),
-        Some("laptop".into())
+    assert!(
+        store
+            .create_client("laptop", "odin", Role::Admin)
+            .await
+            .is_err()
     );
+
+    let caller = store.authenticate(&token).await.unwrap().unwrap();
+    assert_eq!(caller.client, "laptop");
+    assert_eq!(caller.tenant, INITIAL_TENANT);
+    assert_eq!(caller.tenant_name, "odin");
+    assert_eq!(caller.role, Role::Admin);
     assert_eq!(store.authenticate("am_wrong").await.unwrap(), None);
     assert!(
         store.list_clients().await.unwrap()[0]
@@ -815,5 +826,50 @@ async fn a_project_is_deleted_with_everything_stored_for_it(pool: PgPool) {
     assert!(matches!(
         store.delete_project("gone", "gone").await,
         Err(StoreError::NotFound(_))
+    ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tenants_keep_the_same_paths_and_projects_apart(pool: PgPool) {
+    let odin = store(pool);
+    let other = odin.in_tenant(odin.create_tenant("other").await.unwrap());
+    odin.remember(
+        "odin",
+        request("shared/facts/db", Kind::Fact, "Odin uses Postgres", "pg"),
+    )
+    .await
+    .unwrap();
+    other
+        .remember(
+            "guest",
+            request("shared/facts/db", Kind::Fact, "Guest uses SQLite", "lite"),
+        )
+        .await
+        .unwrap();
+    other
+        .set_state("guest", "shared", "# Guest state")
+        .await
+        .unwrap();
+
+    let mine = odin.read("shared/facts/db").await.unwrap().unwrap();
+    let theirs = other.read("shared/facts/db").await.unwrap().unwrap();
+    assert_eq!(mine.summary, "Odin uses Postgres");
+    assert_eq!(theirs.summary, "Guest uses SQLite");
+    assert_ne!(mine.id, theirs.id);
+    assert!(odin.state("shared").await.unwrap().is_none());
+    assert_eq!(odin.list_entries("shared").await.unwrap().len(), 1);
+    assert_eq!(odin.projects().await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_store_without_tenant_refuses_tenant_data(pool: PgPool) {
+    let loose = Store::new(pool, Embedder::hashing());
+    assert!(matches!(
+        loose.read("shared/facts/db").await,
+        Err(StoreError::NoTenant)
+    ));
+    assert!(matches!(
+        loose.list_entries("shared").await,
+        Err(StoreError::NoTenant)
     ));
 }

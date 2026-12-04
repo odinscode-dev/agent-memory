@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_memory_core::{
     Entry, EntrySummary, Kind, PathError, PendingSession, Relation, RelationKind, RememberRequest,
-    SearchHit, SearchRequest, SessionEvent, SessionEventKind, project_of, state_path,
+    Role, SearchHit, SearchRequest, SessionEvent, SessionEventKind, project_of, state_path,
     validate_segment,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -44,6 +44,9 @@ pub enum StoreError {
     Embed(#[from] EmbedError),
     #[error(transparent)]
     Database(sqlx::Error),
+    /// A tenant's data was asked for through a store that is not bound to a tenant.
+    #[error("no tenant")]
+    NoTenant,
 }
 
 impl StoreError {
@@ -53,6 +56,10 @@ impl StoreError {
         match self {
             StoreError::Database(error) => {
                 tracing::error!(%error, "request failed");
+                "internal error".to_owned()
+            }
+            StoreError::NoTenant => {
+                tracing::error!("store used without a tenant");
                 "internal error".to_owned()
             }
             StoreError::Embed(error) => {
@@ -82,8 +89,57 @@ impl From<sqlx::Error> for StoreError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
     pub name: String,
+    pub tenant: String,
+    pub role: Role,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+}
+
+/// A tenant: one user or group whose data is kept apart from everyone else's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tenant {
+    pub id: Uuid,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub clients: i64,
+}
+
+/// Who is asking: determined from the token or browser session, never from the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub tenant: Uuid,
+    pub tenant_name: String,
+    pub client: String,
+    pub role: Role,
+}
+
+impl Caller {
+    pub fn is_admin(&self) -> bool {
+        self.role == Role::Admin
+    }
+}
+
+struct CallerRow {
+    tenant: Uuid,
+    tenant_name: String,
+    client: String,
+    role: String,
+}
+
+impl TryFrom<CallerRow> for Caller {
+    type Error = StoreError;
+
+    fn try_from(row: CallerRow) -> Result<Self, Self::Error> {
+        Ok(Caller {
+            role: row
+                .role
+                .parse()
+                .map_err(|e| StoreError::Invalid(format!("stored client {}: {e}", row.client)))?,
+            tenant: row.tenant,
+            tenant_name: row.tenant_name,
+            client: row.client,
+        })
+    }
 }
 
 /// Whether `to` already replaces `from`, directly or through other entries, so that letting
@@ -145,13 +201,19 @@ fn validate_session_id(id: &str) -> Result<(), StoreError> {
 pub struct Store {
     pub(crate) pool: PgPool,
     pub(crate) embedder: Embedder,
-    /// Projects whose code graph is being embedded right now.
-    pub(crate) indexing: Arc<Mutex<HashMap<String, IndexRun>>>,
+    /// Code graphs (tenant and project) being embedded right now.
+    pub(crate) indexing: Arc<Mutex<HashMap<(Uuid, String), IndexRun>>>,
     /// When code graphs are embedded without being asked for.
     pub(crate) window: IndexWindow,
     /// Largest cosine distance at which a vector match still counts as a search hit.
     pub(crate) vector_max_distance: f64,
+    /// The tenant whose data this store reads and writes; `None` for server-wide work such as
+    /// managing tenants and clients or the background indexer.
+    pub(crate) tenant: Option<Uuid>,
 }
+
+/// The tenant that owns everything stored before tenants were introduced.
+pub const INITIAL_TENANT: Uuid = Uuid::from_u128(1);
 
 /// Cosine distance up to which a vector match counts as a search hit. With BGE-M3, relevant
 /// matches land at or below about 0.52 and irrelevant ones at 0.59 or above; this sits in the gap.
@@ -233,7 +295,21 @@ impl Store {
             indexing: Arc::default(),
             window: IndexWindow::Always,
             vector_max_distance: DEFAULT_VECTOR_MAX_DISTANCE,
+            tenant: None,
         }
+    }
+
+    /// The same store, bound to one tenant: every read and write stays within its data.
+    pub fn in_tenant(&self, tenant: Uuid) -> Store {
+        Store {
+            tenant: Some(tenant),
+            ..self.clone()
+        }
+    }
+
+    /// The tenant this store is bound to.
+    pub(crate) fn tenant(&self) -> Result<Uuid, StoreError> {
+        self.tenant.ok_or(StoreError::NoTenant)
     }
 
     /// Changes the cosine distance up to which vector matches count as hits (above 0, at most 2).
@@ -296,12 +372,14 @@ impl Store {
             }
         }
 
+        let tenant = self.tenant()?;
         let chunks = split_for_index(&summary, &tags, overview.as_deref(), &body);
         let vectors = self.embedder.embed(&chunks).await?;
 
         let mut tx = self.pool.begin().await?;
         let existing = sqlx::query_scalar!(
-            "select id from entries where path = $1 for update",
+            "select id from entries where tenant_id = $1 and path = $2 for update",
+            tenant,
             request.path
         )
         .fetch_optional(&mut *tx)
@@ -338,8 +416,8 @@ impl Store {
                     EntryRow,
                     "insert into entries
                          (id, project, path, kind, summary, overview, body, tags, valid_until,
-                          extra, author, code_refs)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                          extra, author, code_refs, tenant_id)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                      returning id, project, path, kind, summary, overview, body, tags,
                                valid_until, extra, code_refs, author, version, created_at, updated_at",
                     Uuid::now_v7(),
@@ -354,6 +432,7 @@ impl Store {
                     extra,
                     author,
                     &code_refs,
+                    tenant,
                 )
                 .fetch_one(&mut *tx)
                 .await?
@@ -375,27 +454,31 @@ impl Store {
             .await?;
         }
         for relation in &request.relations {
-            let target =
-                sqlx::query_scalar!("select id from entries where path = $1", relation.path)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or_else(|| {
-                        StoreError::Invalid(format!(
-                            "relation target `{}` does not exist",
-                            relation.path
-                        ))
-                    })?;
+            let target = sqlx::query_scalar!(
+                "select id from entries where tenant_id = $1 and path = $2",
+                tenant,
+                relation.path
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| {
+                StoreError::Invalid(format!(
+                    "relation target `{}` does not exist",
+                    relation.path
+                ))
+            })?;
             if relation.kind == RelationKind::Supersedes
                 && supersedes_cycle(&mut *tx, row.id, target).await?
             {
                 return Err(supersedes_cycle_error(&request.path, &relation.path));
             }
             sqlx::query!(
-                "insert into relations (from_id, to_id, kind) values ($1, $2, $3)
+                "insert into relations (from_id, to_id, kind, tenant_id) values ($1, $2, $3, $4)
                  on conflict do nothing",
                 row.id,
                 target,
-                relation.kind.as_str()
+                relation.kind.as_str(),
+                tenant
             )
             .execute(&mut *tx)
             .await?;
@@ -440,7 +523,8 @@ impl Store {
             EntryRow,
             "select id, project, path, kind, summary, overview, body, tags,
                     valid_until, extra, code_refs, author, version, created_at, updated_at
-             from entries where path = $1",
+             from entries where tenant_id = $1 and path = $2",
+            self.tenant()?,
             path
         )
         .fetch_optional(&self.pool)
@@ -454,11 +538,16 @@ impl Store {
     /// Lets an entry expire now. It stays readable but no longer shows up in search or context.
     pub async fn forget(&self, author: &str, path: &str) -> Result<Entry, StoreError> {
         project_of(path)?;
+        let tenant = self.tenant()?;
         let mut tx = self.pool.begin().await?;
-        let id = sqlx::query_scalar!("select id from entries where path = $1 for update", path)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| StoreError::NotFound(format!("entry `{path}`")))?;
+        let id = sqlx::query_scalar!(
+            "select id from entries where tenant_id = $1 and path = $2 for update",
+            tenant,
+            path
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("entry `{path}`")))?;
         snapshot(&mut tx, id).await?;
         let row = sqlx::query_as!(
             EntryRow,
@@ -501,7 +590,8 @@ impl Store {
         let rows: Vec<(String, String, String, DateTime<Utc>, f64)> = sqlx::query_as(
             "with candidates as (
                  select e.id from entries e
-                 where ($3::text is null or e.project = $3)
+                 where e.tenant_id = $7
+                   and ($3::text is null or e.project = $3)
                    and ($4::text is null or e.kind = $4)
                    and (e.valid_until is null or e.valid_until > now())
                    and not exists (
@@ -545,6 +635,7 @@ impl Store {
         .bind(request.kind.map(Kind::as_str))
         .bind(i64::from(limit))
         .bind(self.vector_max_distance)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
 
@@ -609,10 +700,11 @@ impl Store {
     /// decisions, facts and notes as one-liners.
     pub async fn context(&self, project: &str) -> Result<String, StoreError> {
         validate_segment(project)?;
+        let tenant = self.tenant()?;
         let state = self.state(project).await?;
         let items = sqlx::query!(
             "select path, kind, summary from entries e
-             where project = $1
+             where tenant_id = $2 and project = $1
                and kind in ('rule', 'decision', 'fact', 'note')
                and (valid_until is null or valid_until > now())
                and not exists (
@@ -622,16 +714,19 @@ impl Store {
              order by array_position(array['rule', 'decision', 'fact', 'note'], kind),
                       updated_at desc
              limit 100",
-            project
+            project,
+            tenant
         )
         .fetch_all(&self.pool)
         .await?;
         let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "select count(*) from entries e
-             where e.project = $1 and e.kind in ('rule', 'decision', 'fact', 'note')
+             where e.tenant_id = $2 and e.project = $1
+               and e.kind in ('rule', 'decision', 'fact', 'note')
                and {CURRENT_ENTRY}"
         )))
         .bind(project)
+        .bind(tenant)
         .fetch_one(&self.pool)
         .await?;
 
@@ -719,7 +814,6 @@ impl Store {
         Ok(out)
     }
 
-    /// Records the start or end of an agent session.
     /// Records the start or end of a session. A session belongs to the client that recorded it
     /// first; other clients cannot change it.
     pub async fn record_session(
@@ -732,12 +826,13 @@ impl Store {
         if event.agent.trim().is_empty() {
             return Err(StoreError::Invalid("agent must not be empty".into()));
         }
+        let tenant = self.tenant()?;
         let recorded = match event.event {
             SessionEventKind::Start => sqlx::query!(
                 "insert into sessions (id, project, agent, transcript_path, client,
-                                       transcript_bytes)
-                 values ($1, $2, $3, $4, $5, $6)
-                 on conflict (id) do update
+                                       transcript_bytes, tenant_id)
+                 values ($1, $2, $3, $4, $5, $6, $7)
+                 on conflict (tenant_id, id) do update
                  set project = excluded.project, agent = excluded.agent,
                      transcript_path = coalesce(excluded.transcript_path,
                                                 sessions.transcript_path),
@@ -750,16 +845,17 @@ impl Store {
                 event.agent,
                 event.transcript_path,
                 client,
-                event.transcript_bytes
+                event.transcript_bytes,
+                tenant
             )
             .execute(&self.pool)
             .await?
             .rows_affected(),
             SessionEventKind::End => sqlx::query!(
                 "insert into sessions (id, project, agent, transcript_path, ended_at, end_reason,
-                                       client, transcript_bytes)
-                 values ($1, $2, $3, $4, now(), $5, $6, $7)
-                 on conflict (id) do update
+                                       client, transcript_bytes, tenant_id)
+                 values ($1, $2, $3, $4, now(), $5, $6, $7, $8)
+                 on conflict (tenant_id, id) do update
                  set ended_at = now(), end_reason = excluded.end_reason,
                      transcript_path = coalesce(excluded.transcript_path,
                                                 sessions.transcript_path),
@@ -773,7 +869,8 @@ impl Store {
                 event.transcript_path,
                 event.reason,
                 client,
-                event.transcript_bytes
+                event.transcript_bytes,
+                tenant
             )
             .execute(&self.pool)
             .await?
@@ -798,13 +895,14 @@ impl Store {
             "select id, project, agent, transcript_path, started_at, ended_at, condensed_at,
                     condensed_bytes
              from sessions
-             where project = $1 and discarded_at is null
+             where tenant_id = $2 and project = $1 and discarded_at is null
                and (condensed_at is null
                     or ended_at > condensed_at
                     or condensed_bytes < transcript_bytes
                     or (ended_at is null and started_at > now() - interval '30 days'))
              order by started_at",
-            project
+            project,
+            self.tenant()?
         )
         .fetch_all(&self.pool)
         .await?)
@@ -821,10 +919,14 @@ impl Store {
         if bytes < 0 {
             return Err(StoreError::Invalid("bytes must not be negative".into()));
         }
-        let owner: Option<Option<String>> =
-            sqlx::query_scalar!("select client from sessions where id = $1", id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let tenant = self.tenant()?;
+        let owner: Option<Option<String>> = sqlx::query_scalar!(
+            "select client from sessions where tenant_id = $1 and id = $2",
+            tenant,
+            id
+        )
+        .fetch_optional(&self.pool)
+        .await?;
         match owner {
             None => return Err(StoreError::NotFound(format!("session `{id}`"))),
             Some(Some(owner)) if owner != client => {
@@ -838,11 +940,12 @@ impl Store {
             "update sessions set condensed_at = now(), condensed_bytes = $2,
                  client = coalesce(client, $3),
                  transcript_bytes = greatest(transcript_bytes, $4)
-             where id = $1",
+             where tenant_id = $5 and id = $1",
             id,
             bytes,
             client,
-            transcript_bytes
+            transcript_bytes,
+            tenant
         )
         .execute(&self.pool)
         .await?;
@@ -863,12 +966,14 @@ impl Store {
                 "to delete project `{project}`, repeat its name as confirmation"
             )));
         }
+        let tenant = self.tenant()?;
         let mut tx = self.pool.begin().await?;
         let removed = |table: &'static str| {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "delete from {table} where project = $1"
+                "delete from {table} where tenant_id = $2 and project = $1"
             )))
             .bind(project)
+            .bind(tenant)
         };
         let entries = removed("entries").execute(&mut *tx).await?.rows_affected();
         let task_lists = removed("task_lists")
@@ -908,23 +1013,26 @@ impl Store {
             "update sessions
              set condensing_by = $2,
                  condensing_until = now() + make_interval(mins => $3)
-             where id = $1
+             where tenant_id = $4 and id = $1
                and (condensing_until is null or condensing_until < now() or condensing_by = $2)",
         )
         .bind(id)
         .bind(run)
         .bind(i32::try_from(agent_memory_core::condense::SILENCE_LIMIT_MINUTES).unwrap_or(30))
+        .bind(self.tenant()?)
         .execute(&self.pool)
         .await?
         .rows_affected();
         if claimed > 0 {
             return Ok(());
         }
-        let exists: bool =
-            sqlx::query_scalar("select exists (select 1 from sessions where id = $1)")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await?;
+        let exists: bool = sqlx::query_scalar(
+            "select exists (select 1 from sessions where tenant_id = $2 and id = $1)",
+        )
+        .bind(id)
+        .bind(self.tenant()?)
+        .fetch_one(&self.pool)
+        .await?;
         Err(if exists {
             StoreError::Conflict(format!("session `{id}` is being condensed by another run"))
         } else {
@@ -937,10 +1045,11 @@ impl Store {
         validate_session_id(id)?;
         sqlx::query(
             "update sessions set condensing_by = null, condensing_until = null
-             where id = $1 and condensing_by = $2",
+             where tenant_id = $3 and id = $1 and condensing_by = $2",
         )
         .bind(id)
         .bind(run)
+        .bind(self.tenant()?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -950,8 +1059,10 @@ impl Store {
     pub async fn discard_session(&self, id: &str) -> Result<(), StoreError> {
         validate_session_id(id)?;
         let updated = sqlx::query!(
-            "update sessions set discarded_at = coalesce(discarded_at, now()) where id = $1",
-            id
+            "update sessions set discarded_at = coalesce(discarded_at, now())
+             where tenant_id = $2 and id = $1",
+            id,
+            self.tenant()?
         )
         .execute(&self.pool)
         .await?
@@ -966,12 +1077,13 @@ impl Store {
     pub(crate) async fn sessions_to_condense(&self, project: &str) -> Result<i64, StoreError> {
         Ok(sqlx::query_scalar!(
             r#"select count(*) as "count!" from sessions
-               where project = $1 and discarded_at is null
+               where tenant_id = $2 and project = $1 and discarded_at is null
                  and (ended_at is not null or started_at < now() - interval '12 hours')
                  and (condensed_at is null
                       or condensed_bytes < transcript_bytes
                       or (transcript_bytes is null and ended_at > condensed_at))"#,
-            project
+            project,
+            self.tenant()?
         )
         .fetch_one(&self.pool)
         .await?)
@@ -982,7 +1094,7 @@ impl Store {
         validate_segment(project)?;
         let rows = sqlx::query!(
             "select path, kind, summary, updated_at from entries e
-             where project = $1
+             where tenant_id = $2 and project = $1
                and kind in ('rule', 'decision', 'fact', 'note')
                and (valid_until is null or valid_until > now())
                and not exists (
@@ -991,7 +1103,8 @@ impl Store {
                        and (s.valid_until is null or s.valid_until > now()))
              order by updated_at desc
              limit 500",
-            project
+            project,
+            self.tenant()?
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1009,17 +1122,85 @@ impl Store {
             .collect()
     }
 
-    /// Registers a client and returns its token. Only a hash of the token is stored.
-    pub async fn create_client(&self, name: &str) -> Result<String, StoreError> {
+    /// Creates a tenant and returns its id.
+    pub async fn create_tenant(&self, name: &str) -> Result<Uuid, StoreError> {
         validate_segment(name)?;
+        sqlx::query_scalar!(
+            "insert into tenants (id, name) values ($1, $2)
+             on conflict (name) do nothing returning id",
+            Uuid::now_v7(),
+            name
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::Invalid(format!("tenant `{name}` already exists")))
+    }
+
+    /// All tenants with the number of their clients.
+    pub async fn list_tenants(&self) -> Result<Vec<Tenant>, StoreError> {
+        Ok(sqlx::query_as!(
+            Tenant,
+            r#"select t.id, t.name, t.created_at,
+                      (select count(*) from clients c where c.tenant_id = t.id) as "clients!"
+               from tenants t order by t.name"#
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Removes a tenant without clients and without data.
+    pub async fn remove_tenant(&self, name: &str) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let id = sqlx::query_scalar!("select id from tenants where name = $1 for update", name)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("tenant `{name}`")))?;
+        let used: bool = sqlx::query_scalar(
+            "select exists (select 1 from clients where tenant_id = $1)
+                 or exists (select 1 from entries where tenant_id = $1)
+                 or exists (select 1 from sessions where tenant_id = $1)
+                 or exists (select 1 from task_lists where tenant_id = $1)
+                 or exists (select 1 from skills where tenant_id = $1)
+                 or exists (select 1 from code_graphs where tenant_id = $1)
+                 or exists (select 1 from condense_requests where tenant_id = $1)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if used {
+            return Err(StoreError::Conflict(format!(
+                "tenant `{name}` still has clients or data"
+            )));
+        }
+        sqlx::query!("delete from tenants where id = $1", id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Registers a client of a tenant and returns its token. Only a hash of the token is stored.
+    pub async fn create_client(
+        &self,
+        name: &str,
+        tenant: &str,
+        role: Role,
+    ) -> Result<String, StoreError> {
+        validate_segment(name)?;
+        let tenant_id = sqlx::query_scalar!("select id from tenants where name = $1", tenant)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| StoreError::NotFound(format!("tenant `{tenant}`")))?;
         let bytes: [u8; 32] = rand::random();
         let token = format!("am_{}", hex::encode(bytes));
         let result = sqlx::query!(
-            "insert into clients (id, name, token_hash) values ($1, $2, $3)
+            "insert into clients (id, name, token_hash, tenant_id, role) values ($1, $2, $3, $4, $5)
              on conflict (name) do nothing",
             Uuid::now_v7(),
             name,
-            hash_token(&token)
+            hash_token(&token),
+            tenant_id,
+            role.as_str()
         )
         .execute(&self.pool)
         .await?;
@@ -1031,23 +1212,46 @@ impl Store {
         Ok(token)
     }
 
-    /// Returns the client name for a valid token.
-    pub async fn authenticate(&self, token: &str) -> Result<Option<String>, StoreError> {
-        Ok(sqlx::query_scalar!(
-            "update clients set last_used_at = now() where token_hash = $1 returning name",
+    /// Who a valid token belongs to.
+    pub async fn authenticate(&self, token: &str) -> Result<Option<Caller>, StoreError> {
+        sqlx::query_as!(
+            CallerRow,
+            "with used as (
+                 update clients set last_used_at = now() where token_hash = $1
+                 returning name, tenant_id, role
+             )
+             select t.id as tenant, t.name as tenant_name, u.name as client, u.role
+             from used u join tenants t on t.id = u.tenant_id",
             hash_token(token)
         )
         .fetch_optional(&self.pool)
-        .await?)
+        .await?
+        .map(Caller::try_from)
+        .transpose()
     }
 
     pub async fn list_clients(&self) -> Result<Vec<Client>, StoreError> {
-        Ok(sqlx::query_as!(
-            Client,
-            "select name, created_at, last_used_at from clients order by name"
+        sqlx::query!(
+            "select c.name, t.name as tenant, c.role, c.created_at, c.last_used_at
+             from clients c join tenants t on t.id = c.tenant_id
+             order by t.name, c.name"
         )
         .fetch_all(&self.pool)
-        .await?)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(Client {
+                role: row
+                    .role
+                    .parse()
+                    .map_err(|e| StoreError::Invalid(format!("stored client {}: {e}", row.name)))?,
+                name: row.name,
+                tenant: row.tenant,
+                created_at: row.created_at,
+                last_used_at: row.last_used_at,
+            })
+        })
+        .collect()
     }
 
     pub async fn remove_client(&self, name: &str) -> Result<bool, StoreError> {

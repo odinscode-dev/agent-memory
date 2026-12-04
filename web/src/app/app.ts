@@ -114,15 +114,24 @@ export class App {
           { id: 'skills', label: 'Skills', icon: iconSkillLevel, route: [...base, 'skills'] },
           { id: 'sessions', label: 'Sitzungen', icon: iconHistory, route: [...base, 'sessions'] },
           { id: 'code', label: 'Code-Graph', icon: iconChartNetwork, route: [...base, 'code'] },
-          { id: 'search-probe', label: 'Suchprobe', icon: iconSearchLocate, route: [...base, 'search-probe'] },
+          ...(this.auth.isAdmin()
+            ? [{ id: 'search-probe', label: 'Suchprobe', icon: iconSearchLocate, route: [...base, 'search-probe'] }]
+            : []),
         ],
       },
     ];
   });
 
-  protected readonly footerGroups: ShellNavGroup[] = [
-    { id: 'admin', items: [{ id: 'clients', label: 'Zugänge', icon: iconUserMultiple, route: '/clients' }] },
-  ];
+  protected readonly footerGroups = computed<ShellNavGroup[]>(() =>
+    this.auth.isAdmin()
+      ? [
+          {
+            id: 'admin',
+            items: [{ id: 'administration', label: 'Verwaltung', icon: iconUserMultiple, route: '/administration' }],
+          },
+        ]
+      : [],
+  );
 
   constructor() {
     this.router.events.pipe(filter((event) => event instanceof NavigationEnd)).subscribe(() => {

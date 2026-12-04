@@ -1,0 +1,126 @@
+<section class="am-page">
+  <h1>Verwaltung</h1>
+  <p class="am-muted">
+    Jeder Mandant hat eigene Projekte, Einträge, Skills, Aufgabenlisten und Code-Graphen; kein Mandant sieht die
+    Daten eines anderen, auch Admins nicht. Admins verwalten hier nur Mandanten und Zugänge.
+  </p>
+
+  @if (error(); as message) {
+    <cng-alert status="negative">{{ message }}</cng-alert>
+  }
+
+  @if (created(); as c) {
+    <cng-alert status="positive">
+      <p>
+        Zugang <strong>{{ c.name }}</strong> für Mandant <strong>{{ c.tenant }}</strong> angelegt. Der Token wird nur
+        dieses eine Mal angezeigt; gespeichert ist nur sein Hash. Gib ihn sicher weiter.
+      </p>
+      <p class="token"><code>{{ c.token }}</code></p>
+      <div class="inline-actions">
+        <button cngButton="secondary" type="button" (click)="copy(c.token)">Kopieren</button>
+        <button cngButton="ghost" type="button" (click)="created.set(null)">Ausblenden</button>
+      </div>
+    </cng-alert>
+  }
+
+  <h2>Mandanten</h2>
+  @if (tenants.isLoading() && !tenants.value()) {
+    <cng-spinner />
+  } @else if (tenants.error()) {
+    <cng-alert status="negative">Die Mandanten ließen sich nicht laden.</cng-alert>
+  } @else {
+    <table cngTable>
+      <thead><tr><th>Mandant</th><th>Angelegt</th><th cngNum>Zugänge</th><th><span class="visually-hidden">Aktion</span></th></tr></thead>
+      <tbody>
+        @for (t of tenants.value() ?? []; track t.name) {
+          <tr>
+            <td>{{ t.name }}@if (t.name === auth.tenant()) { <span class="am-muted"> (deiner)</span> }</td>
+            <td>{{ t.created_at | date: 'dd.MM.yyyy HH:mm' }}</td>
+            <td cngNum>{{ t.clients }}</td>
+            <td>
+              @if (t.clients === 0) {
+                @if (confirmRemove() === 'tenant:' + t.name) {
+                  <button cngButton="negative" type="button" [disabled]="busy()" (click)="removeTenant(t.name)">Entfernen</button>
+                  <button cngButton="ghost" type="button" (click)="confirmRemove.set(null)">Abbrechen</button>
+                } @else {
+                  <button cngButton="ghost" type="button" (click)="confirmRemove.set('tenant:' + t.name)">Entfernen …</button>
+                }
+              }
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  }
+  <form class="inline" (ngSubmit)="addTenant()">
+    <cng-form-field class="grow" label="Neuer Mandant" helper="Kleinbuchstaben, Ziffern, Punkt, Unterstrich, Bindestrich">
+      <input cngInput name="tenant" autocomplete="off" [ngModel]="tenantName()" (ngModelChange)="tenantName.set($event)" />
+    </cng-form-field>
+    <button cngButton="primary" type="submit" [disabled]="busy() || !tenantName().trim()">Anlegen</button>
+  </form>
+  <p class="am-muted">Ein Mandant lässt sich nur entfernen, solange er weder Zugänge noch Daten hat.</p>
+
+  <h2>Zugänge</h2>
+  @if (clients.isLoading() && !clients.value()) {
+    <cng-spinner />
+  } @else if (clients.error()) {
+    <cng-alert status="negative">Die Zugänge ließen sich nicht laden.</cng-alert>
+  } @else {
+    <table cngTable>
+      <thead>
+        <tr><th>Zugang</th><th>Mandant</th><th>Rolle</th><th>Angelegt</th><th>Zuletzt benutzt</th><th cngNum>Browser-Sitzungen</th><th><span class="visually-hidden">Aktion</span></th></tr>
+      </thead>
+      <tbody>
+        @for (c of clients.value() ?? []; track c.name) {
+          <tr>
+            <td>{{ c.name }}@if (c.name === auth.client()) { <span class="am-muted"> (du)</span> }</td>
+            <td>{{ c.tenant }}</td>
+            <td>
+              @if (c.role === 'admin') {
+                <cng-badge status="info">Admin</cng-badge>
+              } @else {
+                Mitglied
+              }
+            </td>
+            <td>{{ c.created_at | date: 'dd.MM.yyyy HH:mm' }}</td>
+            <td>{{ c.last_used_at ? (c.last_used_at | date: 'dd.MM.yyyy HH:mm') : 'nie' }}</td>
+            <td cngNum>{{ c.web_sessions }}</td>
+            <td>
+              @if (c.name !== auth.client()) {
+                @if (confirmRemove() === 'client:' + c.name) {
+                  <button cngButton="negative" type="button" [disabled]="busy()" (click)="removeClient(c.name)">Entfernen</button>
+                  <button cngButton="ghost" type="button" (click)="confirmRemove.set(null)">Abbrechen</button>
+                } @else {
+                  <button cngButton="ghost" type="button" (click)="confirmRemove.set('client:' + c.name)">Entfernen …</button>
+                }
+              }
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  }
+  <form class="inline" (ngSubmit)="addClient()">
+    <cng-form-field class="grow" label="Neuer Zugang" helper="z. B. laptop-name; serverweit eindeutig">
+      <input cngInput name="client" autocomplete="off" [ngModel]="clientName()" (ngModelChange)="clientName.set($event)" />
+    </cng-form-field>
+    <cng-form-field label="Mandant">
+      <select cngSelect name="clientTenant" [ngModel]="clientTenant()" (ngModelChange)="clientTenant.set($event)">
+        <option value="" disabled>Mandant wählen</option>
+        @for (t of tenants.value() ?? []; track t.name) {
+          <option [value]="t.name">{{ t.name }}</option>
+        }
+      </select>
+    </cng-form-field>
+    <cng-form-field label="Rolle">
+      <select cngSelect name="clientRole" [ngModel]="clientRole()" (ngModelChange)="clientRole.set($event)">
+        <option value="member">Mitglied</option>
+        <option value="admin">Admin</option>
+      </select>
+    </cng-form-field>
+    <button cngButton="primary" type="submit" [disabled]="busy() || !clientName().trim() || !clientTenant()">Anlegen</button>
+  </form>
+  <p class="am-muted">
+    Entfernen beendet auch die Browser-Sitzungen des Zugangs. Den eigenen Zugang kann man hier nicht entfernen.
+  </p>
+</section>

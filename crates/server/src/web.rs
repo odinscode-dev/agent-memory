@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use agent_memory_core::{
-    ActiveTask, Cockpit, EmbeddingBacklog, Overview, ProjectOverview, ProjectSummary, StateLine,
-    Today, WaitingQuestion,
+    ActiveTask, Cockpit, EmbeddingBacklog, Overview, ProjectOverview, ProjectSummary, Role,
+    StateLine, Today, WaitingQuestion,
 };
 use axum::Json;
 use axum::extract::State;
@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
-use crate::api::ApiError;
-use crate::store::{CURRENT_ENTRY, Store, StoreError, hash_token};
+use crate::api::{ApiError, Scoped};
+use crate::store::{CURRENT_ENTRY, Caller, Store, StoreError, hash_token};
 
 /// Name of the cookie that carries the browser session.
 pub const SESSION_COOKIE: &str = "am_session";
@@ -29,18 +29,16 @@ pub const CSRF_HEADER: &str = "x-agent-memory";
 const SESSION_DAYS: i64 = 30;
 
 impl Store {
-    /// Opens a browser session for the client a token belongs to. Returns the client name and the
+    /// Opens a browser session for the client a token belongs to. Returns who signed in and the
     /// session token for the cookie, or `None` for an unknown token.
-    pub async fn sign_in(&self, token: &str) -> Result<Option<(String, String)>, StoreError> {
-        let Some((client_id, name)) = sqlx::query_as::<_, (Uuid, String)>(
-            "update clients set last_used_at = now() where token_hash = $1 returning id, name",
-        )
-        .bind(hash_token(token))
-        .fetch_optional(&self.pool)
-        .await?
-        else {
+    pub async fn sign_in(&self, token: &str) -> Result<Option<(Caller, String)>, StoreError> {
+        let Some(caller) = self.authenticate(token).await? else {
             return Ok(None);
         };
+        let client_id: Uuid = sqlx::query_scalar("select id from clients where name = $1")
+            .bind(&caller.client)
+            .fetch_one(&self.pool)
+            .await?;
         sqlx::query("delete from web_sessions where expires_at < now()")
             .execute(&self.pool)
             .await?;
@@ -55,18 +53,32 @@ impl Store {
         .bind(i32::try_from(SESSION_DAYS).unwrap_or(30))
         .execute(&self.pool)
         .await?;
-        Ok(Some((name, session)))
+        Ok(Some((caller, session)))
     }
 
-    /// The client a live browser session belongs to.
-    pub async fn session_client(&self, session: &str) -> Result<Option<String>, StoreError> {
-        Ok(sqlx::query_scalar(
-            "select c.name from web_sessions s join clients c on c.id = s.client_id
+    /// Who a live browser session belongs to.
+    pub async fn session_caller(&self, session: &str) -> Result<Option<Caller>, StoreError> {
+        let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
+            "select t.id, t.name, c.name, c.role
+             from web_sessions s
+             join clients c on c.id = s.client_id
+             join tenants t on t.id = c.tenant_id
              where s.token_hash = $1 and s.expires_at > now()",
         )
         .bind(hash_token(session))
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        row.map(|(tenant, tenant_name, client, role)| {
+            Ok(Caller {
+                role: role
+                    .parse()
+                    .map_err(|e| StoreError::Invalid(format!("stored client {client}: {e}")))?,
+                tenant,
+                tenant_name,
+                client,
+            })
+        })
+        .transpose()
     }
 
     /// Ends a browser session.
@@ -85,24 +97,28 @@ impl Store {
         let rows: Vec<(String, i64, i64, Option<DateTime<Utc>>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "with activity as (
-                 select project, updated_at as at from entries
+                 select project, updated_at as at from entries where tenant_id = $1
                  union all select project, coalesce(closed_at, created_at) from task_lists
+                     where tenant_id = $1
                  union all select l.project, g.at from task_log g
-                     join task_lists l on l.id = g.list_id
+                     join task_lists l on l.id = g.list_id where l.tenant_id = $1
                  union all select project, coalesce(ended_at, started_at) from sessions
-                 union all select project, updated_at from skills where project is not null
-                 union all select project, uploaded_at from code_graphs
+                     where tenant_id = $1
+                 union all select project, updated_at from skills
+                     where tenant_id = $1 and project is not null
+                 union all select project, uploaded_at from code_graphs where tenant_id = $1
              )
              select a.project,
                     (select count(*) from entries e
-                     where e.project = a.project and {CURRENT_ENTRY}),
+                     where e.tenant_id = $1 and e.project = a.project and {CURRENT_ENTRY}),
                     (select count(*) from task_lists t
-                     where t.project = a.project and t.status = 'open'),
+                     where t.tenant_id = $1 and t.project = a.project and t.status = 'open'),
                     max(a.at)
              from activity a
              group by a.project
              order by max(a.at) desc nulls last, a.project"
             )))
+            .bind(self.tenant()?)
             .fetch_all(&self.pool)
             .await?;
         Ok(rows
@@ -143,10 +159,11 @@ impl Store {
         let window_start = self.window.start_text();
         let embedding = sqlx::query_as::<_, (String, i64, Option<String>)>(
             "select n.project, count(*), min(g.status) from code_nodes n
-             left join code_graphs g on g.project = n.project
-             where n.embedding is null
+             left join code_graphs g on g.tenant_id = n.tenant_id and g.project = n.project
+             where n.tenant_id = $1 and n.embedding is null
              group by n.project order by n.project",
         )
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?
         .into_iter()
@@ -163,13 +180,16 @@ impl Store {
                          at time zone 'Europe/Berlin') as start
              )
              select
-                 (select count(*) from tasks, day
-                  where status = 'done' and finished_at >= day.start),
-                 (select coalesce(sum(worked_seconds), 0)::bigint from tasks, day
-                  where status = 'done' and finished_at >= day.start),
+                 (select count(*) from tasks t join task_lists l on l.id = t.list_id, day
+                  where l.tenant_id = $1 and t.status = 'done' and t.finished_at >= day.start),
+                 (select coalesce(sum(t.worked_seconds), 0)::bigint
+                  from tasks t join task_lists l on l.id = t.list_id, day
+                  where l.tenant_id = $1 and t.status = 'done' and t.finished_at >= day.start),
                  (select count(*) from entries, day
-                  where kind not in ('session', 'state') and created_at >= day.start)",
+                  where tenant_id = $1 and kind not in ('session', 'state')
+                    and created_at >= day.start)",
         )
+        .bind(self.tenant()?)
         .fetch_one(&self.pool)
         .await?;
         Ok(Overview {
@@ -200,7 +220,7 @@ impl Store {
             "select l.project, l.name as list, l.title as list_title, t.ref as reference,
                     t.title, t.note as question, t.updated_at as since
              from tasks t join task_lists l on l.id = t.list_id
-             where t.status = $1 and l.status = 'open'
+             where l.tenant_id = $3 and t.status = $1 and l.status = 'open'
                and ($2::text is null or l.project = $2)
              order by case when $1 = 'failed' then -extract(epoch from t.updated_at)
                            else extract(epoch from t.updated_at) end,
@@ -208,6 +228,7 @@ impl Store {
         )
         .bind(status)
         .bind(project)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(WaitingQuestion::from).collect())
@@ -225,11 +246,13 @@ impl Store {
                      order by g.at desc limit 1) as client,
                     t.claimed_by as session, t.started_at, t.lease_until
              from tasks t join task_lists l on l.id = t.list_id
-             where t.status = 'in_progress' and t.lease_until > now() and l.status = 'open'
+             where l.tenant_id = $2 and t.status = 'in_progress' and t.lease_until > now()
+               and l.status = 'open'
                and ($1::text is null or l.project = $1)
              order by t.started_at desc nulls last, l.project",
         )
         .bind(project)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(ActiveTask::from).collect())
@@ -298,18 +321,18 @@ fn state_line(body: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub async fn overview(State(store): State<Store>) -> Result<Json<Overview>, ApiError> {
+pub async fn overview(Scoped(store): Scoped) -> Result<Json<Overview>, ApiError> {
     Ok(Json(store.overview().await?))
 }
 
 pub async fn cockpit(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     axum::extract::Path(project): axum::extract::Path<String>,
 ) -> Result<Json<Cockpit>, ApiError> {
     Ok(Json(store.cockpit(&project).await?))
 }
 
-pub async fn projects(State(store): State<Store>) -> Result<Json<Vec<ProjectSummary>>, ApiError> {
+pub async fn projects(Scoped(store): Scoped) -> Result<Json<Vec<ProjectSummary>>, ApiError> {
     Ok(Json(store.projects().await?))
 }
 
@@ -347,6 +370,18 @@ pub struct SignIn {
 #[derive(Debug, Serialize)]
 pub struct Me {
     pub client: String,
+    pub tenant: String,
+    pub role: Role,
+}
+
+impl From<&Caller> for Me {
+    fn from(caller: &Caller) -> Self {
+        Me {
+            client: caller.client.clone(),
+            tenant: caller.tenant_name.clone(),
+            role: caller.role,
+        }
+    }
 }
 
 pub async fn sign_in(
@@ -357,11 +392,11 @@ pub async fn sign_in(
     if headers.get(CSRF_HEADER).is_none() {
         return Err(ApiError::Forbidden);
     }
-    let (client, session) = store
+    let (caller, session) = store
         .sign_in(request.token.trim())
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    let mut response = Json(Me { client }).into_response();
+    let mut response = Json(Me::from(&caller)).into_response();
     response
         .headers_mut()
         .insert(header::SET_COOKIE, cookie(&session, SESSION_DAYS * 86_400));
@@ -398,12 +433,14 @@ mod tests {
     use agent_memory_core::{Kind, RememberRequest};
     use sqlx::PgPool;
 
+    use crate::store::INITIAL_TENANT;
+
     use super::*;
     use crate::embed::Embedder;
 
     #[sqlx::test(migrations = "./migrations")]
     async fn overview_tells_what_failed_who_works_and_what_happened_today(pool: PgPool) {
-        let store = Store::new(pool, Embedder::hashing());
+        let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
         let task = |reference: &str| NewTask {
             reference: Some(reference.into()),
             title: format!("Task {reference}"),

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, project, path, kind, summary, overview, body, tags,\n                    valid_until, extra, code_refs, author, version, created_at, updated_at\n             from entries where path = $1",
+  "query": "insert into entries\n                         (id, project, path, kind, summary, overview, body, tags, valid_until,\n                          extra, author, code_refs, tenant_id)\n                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)\n                     returning id, project, path, kind, summary, overview, body, tags,\n                               valid_until, extra, code_refs, author, version, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -171,7 +171,19 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "Timestamptz",
+        "Jsonb",
+        "Text",
+        "TextArray",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -192,5 +204,5 @@
       false
     ]
   },
-  "hash": "5116201d8654aefbe0be8d4227703888819423cc8a0144180a75b4072a6ea6a4"
+  "hash": "848bf449f2e804d6c381a36fb99852563bd9986da53e4de5b3ed95bf7d7c63e8"
 }

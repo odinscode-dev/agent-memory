@@ -830,11 +830,26 @@ async fn run(cli: &Cli) -> anyhow::Result<()> {
             if token.is_empty() {
                 bail!("no token given");
             }
+            let signed_in = Api {
+                base: url.trim_end_matches('/').to_owned(),
+                token: Some(token.clone()),
+                client: api.client.clone(),
+            };
+            let me: serde_json::Value = signed_in
+                .json(signed_in.request(Method::GET, "/auth/me"))
+                .await
+                .context("the server did not accept the token; nothing was saved")?;
             let mut file = config::load()?;
             file.url = Some(url.clone());
             file.token = Some(token);
             let path = config::save(&file)?;
             println!("Saved {}", path.display());
+            println!(
+                "Signed in as client `{}` of tenant `{}` ({})",
+                me["client"].as_str().unwrap_or("?"),
+                me["tenant"].as_str().unwrap_or("?"),
+                me["role"].as_str().unwrap_or("?"),
+            );
         }
         Command::Health => {
             let body: serde_json::Value = api.json(api.request(Method::GET, "/health")).await?;

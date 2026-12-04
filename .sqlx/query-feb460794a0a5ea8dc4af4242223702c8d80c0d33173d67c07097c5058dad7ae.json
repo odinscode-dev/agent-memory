@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id from entries where path = $1 for update",
+  "query": "select id from entries where tenant_id = $1 and path = $2",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,7 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Text"
       ]
     },
@@ -24,5 +25,5 @@
       false
     ]
   },
-  "hash": "ca01771c36134fbe977e8339d592f0dbd1af41348a79e043764e03efde324d05"
+  "hash": "feb460794a0a5ea8dc4af4242223702c8d80c0d33173d67c07097c5058dad7ae"
 }

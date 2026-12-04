@@ -1,5 +1,17 @@
 # Release history and open work
 
+## 0.2.0
+
+Several users on one server:
+
+- Tenants separate projects, entries, working states, sessions, task lists, skills, code graphs and condensation requests. Every request works in the tenant of its client token; existing data moves to the initial tenant `odin`.
+- Client roles `member` and `admin`. Admins manage tenants and clients through the server CLI (`tenant`, `client --tenant --role`), the `/admin` routes and the new administration page of the web interface.
+- The web interface header shows client and tenant; admin pages and the search probe are hidden from members and refused by the server.
+- `agent-memory login` checks the token and reports client, tenant and role.
+- An isolation test suite calls every HTTP route and every MCP tool from a second tenant and fails when a route is added without a case.
+
+Upgrading runs migration `0018_tenants` at startup. Existing clients become admins of tenant `odin`. Client names stay unique across the server.
+
 ## 0.1.0
 
 First public release. It contains:

@@ -70,3 +70,15 @@
   color: var(--cng-text-secondary);
   font-size: var(--cng-fs-small);
 }
+
+.token code {
+  font-family: var(--cng-font-mono);
+  font-size: var(--cng-fs-small);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.inline-actions {
+  display: flex;
+  gap: var(--cng-space-2);
+}

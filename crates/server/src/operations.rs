@@ -25,6 +25,8 @@ struct SessionRow {
 #[derive(sqlx::FromRow)]
 struct ClientRow {
     name: String,
+    tenant: String,
+    role: String,
     created_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
     web_sessions: i64,
@@ -53,12 +55,13 @@ impl Store {
                                   or condensed_bytes < transcript_bytes
                                   or (transcript_bytes is null and ended_at > condensed_at)),
                              false) as needs_condensing
-             from sessions where project = $1
+             from sessions where tenant_id = $3 and project = $1
              order by started_at desc
              limit $2",
         )
         .bind(project)
         .bind(SESSION_LIMIT)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -77,26 +80,31 @@ impl Store {
             .collect())
     }
 
-    /// Every client, most recently used first.
+    /// Every client of every tenant, most recently used first. Names and use only, no content.
     pub async fn clients(&self) -> Result<Vec<ClientInfo>, StoreError> {
         let rows: Vec<ClientRow> = sqlx::query_as(
-            "select c.name, c.created_at, c.last_used_at,
+            "select c.name, t.name as tenant, c.role, c.created_at, c.last_used_at,
                     (select count(*) from web_sessions s
                      where s.client_id = c.id and s.expires_at > now()) as web_sessions
-             from clients c
+             from clients c join tenants t on t.id = c.tenant_id
              order by c.last_used_at desc nulls last, c.name",
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| ClientInfo {
-                name: row.name,
-                created_at: row.created_at,
-                last_used_at: row.last_used_at,
-                web_sessions: row.web_sessions,
+        rows.into_iter()
+            .map(|row| {
+                Ok(ClientInfo {
+                    role: row.role.parse().map_err(|e| {
+                        StoreError::Invalid(format!("stored client {}: {e}", row.name))
+                    })?,
+                    name: row.name,
+                    tenant: row.tenant,
+                    created_at: row.created_at,
+                    last_used_at: row.last_used_at,
+                    web_sessions: row.web_sessions,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// The current entries nearest to a query by meaning, and those its words find, each with
@@ -121,7 +129,7 @@ impl Store {
         let rows: Vec<ProbeRow> = sqlx::query_as(
             "with candidates as (
                  select e.id from entries e
-                 where e.project = $3
+                 where e.tenant_id = $5 and e.project = $3
                    and (e.valid_until is null or e.valid_until > now())
                    and not exists (
                        select 1 from relations r join entries s on s.id = r.from_id
@@ -154,6 +162,7 @@ impl Store {
         .bind(query)
         .bind(project)
         .bind(PROBE_NEAREST)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         let hits = rows

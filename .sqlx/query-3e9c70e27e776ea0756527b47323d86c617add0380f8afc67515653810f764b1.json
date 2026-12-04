@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into sessions (id, project, agent, transcript_path, client,\n                                       transcript_bytes, tenant_id)\n                 values ($1, $2, $3, $4, $5, $6, $7)\n                 on conflict (tenant_id, id) do update\n                 set project = excluded.project, agent = excluded.agent,\n                     transcript_path = coalesce(excluded.transcript_path,\n                                                sessions.transcript_path),\n                     client = excluded.client,\n                     transcript_bytes = coalesce(excluded.transcript_bytes,\n                                                 sessions.transcript_bytes)\n                 where sessions.client is null or sessions.client = excluded.client",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3e9c70e27e776ea0756527b47323d86c617add0380f8afc67515653810f764b1"
+}

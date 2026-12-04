@@ -3,9 +3,10 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::embed::Embedder;
+use crate::store::INITIAL_TENANT;
 
 fn store(pool: PgPool) -> Store {
-    Store::new(pool, Embedder::hashing())
+    Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT)
 }
 
 fn save(project: Option<&str>, name: &str, description: &str) -> SaveSkill {
@@ -219,6 +220,7 @@ async fn distant_vector_matches_are_cut_off_but_words_still_match(pool: PgPool) 
     );
     // Without a cutoff every vector match counts again.
     let loose = Store::new(pool, Embedder::hashing())
+        .in_tenant(INITIAL_TENANT)
         .with_vector_max_distance(2.0)
         .unwrap();
     assert_eq!(
@@ -236,6 +238,7 @@ async fn vector_cutoff_must_be_a_cosine_distance(pool: PgPool) {
     for bad in [0.0, -0.1, 2.5, f64::NAN] {
         assert!(
             Store::new(pool.clone(), Embedder::hashing())
+                .in_tenant(INITIAL_TENANT)
                 .with_vector_max_distance(bad)
                 .is_err(),
             "{bad}"
@@ -293,4 +296,31 @@ async fn older_versions_are_listed_read_and_restored(pool: PgPool) {
         store.skill_versions("deploy", None).await,
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tenants_can_have_skills_of_the_same_name(pool: PgPool) {
+    let odin = store(pool);
+    let other = odin.in_tenant(odin.create_tenant("other").await.unwrap());
+    odin.save_skill("odin", save(None, "deploy", "Deploy the odin way"))
+        .await
+        .unwrap();
+    other
+        .save_skill("guest", save(None, "deploy", "Deploy the guest way"))
+        .await
+        .unwrap();
+    other
+        .save_skill(
+            "guest",
+            save(Some("shared"), "deploy", "Deploy shared the guest way"),
+        )
+        .await
+        .unwrap();
+
+    let mine = odin.read_skill("deploy", None, false).await.unwrap();
+    let theirs = other.read_skill("deploy", None, false).await.unwrap();
+    assert_eq!(mine.description, "Deploy the odin way");
+    assert_eq!(theirs.description, "Deploy the guest way");
+    assert_eq!(odin.list_skills(Some("shared")).await.unwrap().len(), 1);
+    assert_eq!(other.list_skills(Some("shared")).await.unwrap().len(), 2);
 }

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into clients (id, name, token_hash, tenant_id, role) values ($1, $2, $3, $4, $5)\n             on conflict (name) do nothing",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bbe41a69b4683973fa1440420e93d760611b2901a6c93652b9149aef47136974"
+}

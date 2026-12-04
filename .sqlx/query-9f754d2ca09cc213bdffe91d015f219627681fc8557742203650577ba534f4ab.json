@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id from entries where path = $1",
+  "query": "select id from tenants where name = $1",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "entries",
+            "table": "tenants",
             "name": "id"
           }
         }
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "5d95214577d9a4ad9bb91d372b6093f151132b1b84f75a26deb6885b2016c319"
+  "hash": "9f754d2ca09cc213bdffe91d015f219627681fc8557742203650577ba534f4ab"
 }

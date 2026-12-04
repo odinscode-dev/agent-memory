@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select id, project, agent, transcript_path, started_at, ended_at, condensed_at,\n                    condensed_bytes\n             from sessions\n             where project = $1 and discarded_at is null\n               and (condensed_at is null\n                    or ended_at > condensed_at\n                    or condensed_bytes < transcript_bytes\n                    or (ended_at is null and started_at > now() - interval '30 days'))\n             order by started_at",
+  "query": "select id, project, agent, transcript_path, started_at, ended_at, condensed_at,\n                    condensed_bytes\n             from sessions\n             where tenant_id = $2 and project = $1 and discarded_at is null\n               and (condensed_at is null\n                    or ended_at > condensed_at\n                    or condensed_bytes < transcript_bytes\n                    or (ended_at is null and started_at > now() - interval '30 days'))\n             order by started_at",
   "describe": {
     "columns": [
       {
@@ -94,7 +94,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -108,5 +109,5 @@
       false
     ]
   },
-  "hash": "5362dd0e1e9e30a8dcc50fcd38ce1b1603737376df99a723838f7dd3ae711b5f"
+  "hash": "1bdb68a4d7e836b8dd062e6de502b0a431ba899eb543b9f99a855f587d9d14d5"
 }

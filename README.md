@@ -62,17 +62,18 @@ On the first start, the embedding service downloads BGE-M3. Wait for it to repor
 docker build -t ghcr.io/odinscode-dev/agent-memory-server:main .
 ```
 
-Create a client, pass its credential to the CLI and register the HTTP endpoint with Claude Code. Run Claude from a shell with `AGENT_MEMORY_TOKEN` set. Keep the credential in your local secret store for future shells.
+Create a tenant for yourself and an admin client in it, pass its credential to the CLI and register the HTTP endpoint with Claude Code. Run Claude from a shell with `AGENT_MEMORY_TOKEN` set. Keep the credential in your local secret store for future shells.
 
 ```bash
-AGENT_MEMORY_TOKEN=$(docker compose -f docs/compose.yaml exec -T server agent-memory-server client add workstation)
+docker compose -f docs/compose.yaml exec -T server agent-memory-server tenant add me
+AGENT_MEMORY_TOKEN=$(docker compose -f docs/compose.yaml exec -T server agent-memory-server client add workstation --tenant me --role admin)
 export AGENT_MEMORY_TOKEN
 printf '%s\n' "$AGENT_MEMORY_TOKEN" | agent-memory login --url http://127.0.0.1:7600
 agent-memory health
 claude mcp add-json --scope user agent-memory '{"type":"http","url":"http://127.0.0.1:7600/mcp","headers":{"Authorization":"Bearer ${AGENT_MEMORY_TOKEN}"}}'
 ```
 
-Install the [session hooks](docs/interfaces.md#claude-code-hooks) for automatic briefings. In a repository, try saving a decision and reading it back. The briefing includes its summary.
+`login` confirms the client, tenant and role of the token. Install the [session hooks](docs/interfaces.md#claude-code-hooks) for automatic briefings. In a repository, try saving a decision and reading it back. The briefing includes its summary.
 
 ```bash
 project=$(agent-memory project)
@@ -102,6 +103,7 @@ sequenceDiagram
 | [Working with memory](docs/workflows.md) | Session summaries, working state, tasks and skills |
 | [Interfaces](docs/interfaces.md) | REST routes, MCP tools and Claude Code hook configuration |
 | [Operations](docs/operations.md) | Containers, authentication, web interface and resource limits |
+| [Tenants and additional users](docs/tenants.md) | Several users on one server, roles, and setting up another user |
 | [Development](docs/development.md) | Workspace, local database, tests, web build and ticket CLI |
 | [Roadmap](docs/roadmap.md) | Release history and open work |
 

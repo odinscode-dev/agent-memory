@@ -1,41 +1,49 @@
 import { HttpClient, HttpErrorResponse, type HttpInterceptorFn } from '@angular/common/http';
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { type CanActivateFn, Router } from '@angular/router';
 import { catchError, firstValueFrom, throwError } from 'rxjs';
 
 /** Header every request carries; the server refuses cookie requests that change something without it. */
 export const CSRF_HEADER = 'x-agent-memory';
 
-interface Me {
+export type Role = 'admin' | 'member';
+
+export interface Me {
   readonly client: string;
+  readonly tenant: string;
+  readonly role: Role;
 }
 
 /** Who is signed in: `undefined` until checked, `null` when nobody is. */
 @Injectable({ providedIn: 'root' })
 export class Auth {
   private readonly http = inject(HttpClient);
-  readonly client = signal<string | null | undefined>(undefined);
+  readonly me = signal<Me | null | undefined>(undefined);
+  readonly client = computed(() => {
+    const me = this.me();
+    return me === undefined ? undefined : (me?.client ?? null);
+  });
+  readonly tenant = computed(() => this.me()?.tenant ?? null);
+  readonly isAdmin = computed(() => this.me()?.role === 'admin');
 
-  async check(): Promise<string | null> {
+  async check(): Promise<Me | null> {
     try {
-      const me = await firstValueFrom(this.http.get<Me>('/auth/me'));
-      this.client.set(me.client);
+      this.me.set(await firstValueFrom(this.http.get<Me>('/auth/me')));
     } catch {
-      this.client.set(null);
+      this.me.set(null);
     }
-    return this.client() ?? null;
+    return this.me() ?? null;
   }
 
   async signIn(token: string): Promise<void> {
-    const me = await firstValueFrom(this.http.post<Me>('/auth/login', { token }));
-    this.client.set(me.client);
+    this.me.set(await firstValueFrom(this.http.post<Me>('/auth/login', { token })));
   }
 
   async signOut(): Promise<void> {
     try {
       await firstValueFrom(this.http.post('/auth/logout', null));
     } finally {
-      this.client.set(null);
+      this.me.set(null);
     }
   }
 }
@@ -50,7 +58,7 @@ export const sessionInterceptor: HttpInterceptorFn = (request, next) => {
   return next(request).pipe(
     catchError((error: unknown) => {
       if (error instanceof HttpErrorResponse && error.status === 401 && !request.url.startsWith('/auth/')) {
-        auth.client.set(null);
+        auth.me.set(null);
         void router.navigate(['/login'], { queryParams: { next: router.url } });
       }
       return throwError(() => error);
@@ -61,6 +69,17 @@ export const sessionInterceptor: HttpInterceptorFn = (request, next) => {
 export const signedIn: CanActivateFn = async (_route, state) => {
   const auth = inject(Auth);
   const router = inject(Router);
-  const client = auth.client() === undefined ? await auth.check() : auth.client();
-  return client ? true : router.createUrlTree(['/login'], { queryParams: { next: state.url } });
+  const me = auth.me() === undefined ? await auth.check() : auth.me();
+  return me ? true : router.createUrlTree(['/login'], { queryParams: { next: state.url } });
+};
+
+/** Lets only admins in; members land on the overview. The server refuses them as well. */
+export const adminOnly: CanActivateFn = async (_route, state) => {
+  const auth = inject(Auth);
+  const router = inject(Router);
+  const me = auth.me() === undefined ? await auth.check() : auth.me();
+  if (!me) {
+    return router.createUrlTree(['/login'], { queryParams: { next: state.url } });
+  }
+  return me.role === 'admin' ? true : router.createUrlTree(['/']);
 };

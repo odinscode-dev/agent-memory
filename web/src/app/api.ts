@@ -1,6 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import type { Role } from './auth';
 
 export interface ProjectSummary {
   readonly name: string;
@@ -161,9 +162,25 @@ export interface SessionInfo {
 
 export interface ClientInfo {
   readonly name: string;
+  readonly tenant: string;
+  readonly role: Role;
   readonly created_at: string;
   readonly last_used_at: string | null;
   readonly web_sessions: number;
+}
+
+export interface TenantInfo {
+  readonly name: string;
+  readonly created_at: string;
+  readonly clients: number;
+}
+
+/** A new client with its token, which the server shows this once. */
+export interface CreatedClient {
+  readonly name: string;
+  readonly tenant: string;
+  readonly role: Role;
+  readonly token: string;
 }
 
 export interface ProbeHit {
@@ -576,6 +593,26 @@ export class Api {
 
   clients(): Promise<ClientInfo[]> {
     return firstValueFrom(this.http.get<ClientInfo[]>('/admin/clients'));
+  }
+
+  addClient(name: string, tenant: string, role: Role): Promise<CreatedClient> {
+    return firstValueFrom(this.http.post<CreatedClient>('/admin/clients', { name, tenant, role }));
+  }
+
+  removeClient(name: string): Promise<void> {
+    return firstValueFrom(this.http.delete<void>(`/admin/clients/${encodeURIComponent(name)}`));
+  }
+
+  tenants(): Promise<TenantInfo[]> {
+    return firstValueFrom(this.http.get<TenantInfo[]>('/admin/tenants'));
+  }
+
+  addTenant(name: string): Promise<void> {
+    return firstValueFrom(this.http.post<void>('/admin/tenants', { name }));
+  }
+
+  removeTenant(name: string): Promise<void> {
+    return firstValueFrom(this.http.delete<void>(`/admin/tenants/${encodeURIComponent(name)}`));
   }
 
   probe(project: string, query: string): Promise<SearchProbe> {

@@ -7,6 +7,7 @@ use chrono::{TimeDelta, Utc};
 use sqlx::PgPool;
 
 use crate::embed::Embedder;
+use crate::store::INITIAL_TENANT;
 use crate::store::Store;
 
 fn remember(path: &str, kind: Kind, valid_days: Option<i64>) -> RememberRequest {
@@ -45,7 +46,7 @@ fn session(id: &str, project: &str, kind: &str) -> SessionEvent {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn cockpit_gathers_the_whole_project(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let task = |reference: &str| NewTask {
         reference: Some(reference.into()),
         title: format!("Task {reference}"),
@@ -213,7 +214,7 @@ async fn cockpit_gathers_the_whole_project(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn cockpit_of_an_empty_project_is_empty(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let cockpit = store.cockpit("nothing").await.unwrap();
     assert!(cockpit.state.is_none());
     assert_eq!(cockpit.entries.total, 0);
@@ -225,7 +226,7 @@ async fn cockpit_of_an_empty_project_is_empty(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn the_next_task_respects_dependencies_like_the_briefing(pool: PgPool) {
-    let store = Store::new(pool, Embedder::hashing());
+    let store = Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT);
     let task = |reference: &str| NewTask {
         reference: Some(reference.into()),
         title: format!("Task {reference}"),

@@ -4,9 +4,11 @@ use sqlx::PgPool;
 use super::*;
 use crate::embed::Embedder;
 use crate::store::DEFAULT_VECTOR_MAX_DISTANCE;
+use crate::store::INITIAL_TENANT;
+use agent_memory_core::Role;
 
 fn store(pool: PgPool) -> Store {
-    Store::new(pool, Embedder::hashing())
+    Store::new(pool, Embedder::hashing()).in_tenant(INITIAL_TENANT)
 }
 
 fn entry(path: &str, summary: &str) -> RememberRequest {
@@ -88,8 +90,14 @@ async fn sessions_and_clients_are_listed(pool: PgPool) {
         .collect();
     assert_eq!(seen, [("s2", false, false), ("s1", true, true)]);
 
-    let token = store.create_client("laptop").await.unwrap();
-    store.create_client("idle").await.unwrap();
+    let token = store
+        .create_client("laptop", "odin", Role::Admin)
+        .await
+        .unwrap();
+    store
+        .create_client("idle", "odin", Role::Admin)
+        .await
+        .unwrap();
     store.sign_in(&token).await.unwrap().unwrap();
     let clients = store.clients().await.unwrap();
     let seen: Vec<(&str, bool, i64)> = clients

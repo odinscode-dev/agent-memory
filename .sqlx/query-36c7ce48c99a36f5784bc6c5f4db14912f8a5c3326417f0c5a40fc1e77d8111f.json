@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select path, kind, summary from entries e\n             where project = $1\n               and kind in ('rule', 'decision', 'fact', 'note')\n               and (valid_until is null or valid_until > now())\n               and not exists (\n                   select 1 from relations r join entries s on s.id = r.from_id\n                       where r.to_id = e.id and r.kind = 'supersedes'\n                       and (s.valid_until is null or s.valid_until > now()))\n             order by array_position(array['rule', 'decision', 'fact', 'note'], kind),\n                      updated_at desc\n             limit 100",
+  "query": "select path, kind, summary from entries e\n             where tenant_id = $2 and project = $1\n               and kind in ('rule', 'decision', 'fact', 'note')\n               and (valid_until is null or valid_until > now())\n               and not exists (\n                   select 1 from relations r join entries s on s.id = r.from_id\n                       where r.to_id = e.id and r.kind = 'supersedes'\n                       and (s.valid_until is null or s.valid_until > now()))\n             order by array_position(array['rule', 'decision', 'fact', 'note'], kind),\n                      updated_at desc\n             limit 100",
   "describe": {
     "columns": [
       {
@@ -39,7 +39,8 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -48,5 +49,5 @@
       false
     ]
   },
-  "hash": "2867c3c2de4b4f0466823d59aa0a6a4a3f7d1c53ea5025cd2c54c2d73754432a"
+  "hash": "36c7ce48c99a36f5784bc6c5f4db14912f8a5c3326417f0c5a40fc1e77d8111f"
 }

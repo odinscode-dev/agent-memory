@@ -6,14 +6,14 @@ use agent_memory_core::condense::{
 };
 use agent_memory_core::validate_segment;
 use axum::Json;
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Path, Query};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::api::{ApiError, ClientName};
-use crate::store::{Store, StoreError};
+use crate::api::{ApiError, Scoped};
+use crate::store::{Caller, Store, StoreError};
 
 /// Requests listed in the overview and the cockpit.
 pub const RECENT_REQUESTS: i64 = 5;
@@ -96,7 +96,8 @@ impl Store {
             validate_segment(project)?;
         }
         let row: RequestRow = sqlx::query_as(concat!(
-            "insert into condense_requests (id, project, requested_by) values ($1, $2, $3)
+            "insert into condense_requests (id, project, requested_by, tenant_id)
+             values ($1, $2, $3, $4)
              returning ",
             columns!(),
             ""
@@ -104,6 +105,7 @@ impl Store {
         .bind(Uuid::now_v7())
         .bind(&request.project)
         .bind(requested_by)
+        .bind(self.tenant()?)
         .fetch_one(&self.pool)
         .await?;
         row.try_into()
@@ -114,9 +116,10 @@ impl Store {
         let row: Option<RequestRow> = sqlx::query_as(concat!(
             "select ",
             columns!(),
-            " from condense_requests where id = $1"
+            " from condense_requests where tenant_id = $2 and id = $1"
         ))
         .bind(id)
+        .bind(self.tenant()?)
         .fetch_optional(&self.pool)
         .await?;
         row.ok_or_else(|| StoreError::NotFound(format!("condense request {id}")))?
@@ -137,11 +140,12 @@ impl Store {
             "select ",
             columns!(),
             " from condense_requests
-             where $1::text is null or project = $1 or project is null
+             where tenant_id = $3 and ($1::text is null or project = $1 or project is null)
              order by requested_at desc limit $2"
         ))
         .bind(project)
         .bind(limit)
+        .bind(self.tenant()?)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(TryInto::try_into).collect()
@@ -156,29 +160,33 @@ impl Store {
         report: &CondenseReport,
     ) -> Result<CondenseRequest, StoreError> {
         self.expire_condense_requests().await?;
+        let tenant = self.tenant()?;
         let row: Option<RequestRow> = match report {
             CondenseReport::Running => {
                 sqlx::query_as(concat!(
                     "update condense_requests
                      set status = 'running', started_at = now(), runner = $2
-                     where id = $1 and status = 'waiting' returning ",
+                     where tenant_id = $3 and id = $1 and status = 'waiting' returning ",
                     columns!(),
                     ""
                 ))
                 .bind(id)
                 .bind(runner)
+                .bind(tenant)
                 .fetch_optional(&self.pool)
                 .await?
             }
             CondenseReport::Alive => {
                 sqlx::query_as(concat!(
                     "update condense_requests set alive_at = now()
-                     where id = $1 and status = 'running' and runner = $2 returning ",
+                     where tenant_id = $3 and id = $1 and status = 'running' and runner = $2
+                     returning ",
                     columns!(),
                     ""
                 ))
                 .bind(id)
                 .bind(runner)
+                .bind(tenant)
                 .fetch_optional(&self.pool)
                 .await?
             }
@@ -199,7 +207,8 @@ impl Store {
                     "update condense_requests
                      set status = $3, finished_at = now(), sessions = $4, entries = $5, error = $6,
                          note = $7
-                     where id = $1 and status = 'running' and runner = $2 returning ",
+                     where tenant_id = $8 and id = $1 and status = 'running' and runner = $2
+                     returning ",
                     columns!(),
                     ""
                 ))
@@ -210,6 +219,7 @@ impl Store {
                 .bind(entries)
                 .bind(error)
                 .bind(note)
+                .bind(tenant)
                 .fetch_optional(&self.pool)
                 .await?
             }
@@ -232,16 +242,18 @@ impl Store {
 }
 
 pub async fn create(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Json(request): Json<NewCondenseRequest>,
 ) -> Result<(StatusCode, Json<CondenseRequest>), ApiError> {
-    let created = store.create_condense_request(&client.0, &request).await?;
+    let created = store
+        .create_condense_request(&client.client, &request)
+        .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn get(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Path(id): Path<Uuid>,
 ) -> Result<Json<CondenseRequest>, ApiError> {
     Ok(Json(store.condense_request(id).await?))
@@ -253,7 +265,7 @@ pub struct ListParams {
 }
 
 pub async fn list(
-    State(store): State<Store>,
+    Scoped(store): Scoped,
     Query(params): Query<ListParams>,
 ) -> Result<Json<Vec<CondenseRequest>>, ApiError> {
     Ok(Json(
@@ -264,12 +276,14 @@ pub async fn list(
 }
 
 pub async fn report(
-    State(store): State<Store>,
-    Extension(client): Extension<ClientName>,
+    Scoped(store): Scoped,
+    Extension(client): Extension<Caller>,
     Path(id): Path<Uuid>,
     Json(report): Json<CondenseReport>,
 ) -> Result<Json<CondenseRequest>, ApiError> {
-    Ok(Json(store.report_condense(id, &client.0, &report).await?))
+    Ok(Json(
+        store.report_condense(id, &client.client, &report).await?,
+    ))
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ Limit embedding resources for CPU deployments. The example uses two tokenization
 
 ## Client access
 
-Run `docker compose -f docs/compose.yaml exec server agent-memory-server client add <name>` to issue a credential. The server prints the token once. Use `client list` to inspect registered clients and `client remove <name>` to revoke one. Enter a client token at the web interface to create a browser session. The database stores a hash of the session identifier.
+Every client belongs to a tenant and has the role `member` or `admin`. Run `docker compose -f docs/compose.yaml exec server agent-memory-server client add <name> --tenant <tenant>` to issue a credential; add `--role admin` for a client that manages tenants and clients. The server prints the token once. Use `client list` to inspect registered clients and `client remove <name>` to revoke one, and `tenant add`, `tenant list` and `tenant remove` for tenants. Enter a client token at the web interface to create a browser session in the client's tenant. The database stores a hash of the session identifier. [Tenants and additional users](tenants.md) explains what tenants separate and how to set up another user.
 
 For access through a reverse proxy, configure HTTPS and include the public hostname in `AGENT_MEMORY_ALLOWED_HOSTS` (comma-separated). Forward MCP streams without buffering. For Caddy, set `flush_interval -1` in the reverse proxy configuration.
 
@@ -34,5 +34,7 @@ The server serves the Angular build from `--web-dir` or `AGENT_MEMORY_WEB_DIR`. 
 | Skills | Browse files by version, compare revisions and restore an earlier version. |
 | Sessions | Inspect history and unprocessed transcripts, request condensation or discard unavailable sessions. |
 | Code graph | Search the visual graph, inspect neighboring symbols and dependency impact in the sidebar. |
-| Search probe | Compare raw cosine distances to the configured threshold and inspect keyword matches. |
-| Clients | Inspect client identities and open browser sessions. Credentials are withheld. |
+| Search probe | Compare raw cosine distances to the configured threshold and inspect keyword matches. Admins only. |
+| Verwaltung | Create and remove tenants and clients, see every client's tenant, role, last use and browser sessions. A new token is shown once. Admins only. |
+
+The header shows the signed-in client and its tenant. Every page shows only the data of that tenant.

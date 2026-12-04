@@ -22,11 +22,11 @@
           </select>
         </label>
       </div>
-      <cng-shell-user cngShellUser [name]="auth.client() ?? ''" role="Zugang" [menu]="userMenu" />
+      <cng-shell-user cngShellUser [name]="auth.client() ?? ''" [role]="'Mandant ' + (auth.tenant() ?? '')" [menu]="userMenu" />
     </cng-shell-header>
     <cng-shell-nav
       [groups]="groups()"
-      [footerGroups]="footerGroups"
+      [footerGroups]="footerGroups()"
       railGroups="flat"
       label="Hauptnavigation"
       menuLabel="Menü"
